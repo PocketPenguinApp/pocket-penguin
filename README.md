@@ -1,5 +1,14 @@
 # Pocket Penguin
 
+[![F-Droid repository](https://img.shields.io/badge/F--Droid-Pocket_Penguin_repository-1976D2?style=for-the-badge&logo=f-droid&logoColor=white)](https://pocketpenguinapp.github.io/fdroid/)
+
+**Install with F-Droid:** add this repository in the [F-Droid](https://f-droid.org/) app, then
+install Pocket Penguin from it (details under [Install](#install)):
+
+```
+https://pocketpenguinapp.github.io/fdroid/repo?fingerprint=D2CA2085B3D0F24C4C5BC386941E429A6A3C3FC6C73CF4A2B2FDCB5792852BA9
+```
+
 Pocket Penguin runs a full Linux desktop on your Android phone, with no root needed: a rootless
 mobile Linux desktop container with Plasma Mobile on the GPU, sound, clipboard sharing, and Steam
 games through FEX.
