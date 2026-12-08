@@ -1596,3 +1596,10 @@ Open bits: tapping the update notification on Android only opens the app; gamesc
 - User: one queue with everything, "finish the cleanup" at the top. ROADMAP now opens with "Queue (set 2026-12-08)", 13 items; the area sections are details. Follow it in order; ask only when an item is ambiguous.
 - Cleanup: installed dev-bbd79c6 (phone = git); removed the old /tmp/localdesktop-clipboard.sock. MOZ_SHM_NO_SEALS=1 reaches the KWin session; headless Firefox (MOZ_HEADLESS=1, --profile /tmp/x, --screenshot) rendered about:logo, no PlatformHandle errors → backlog item struck. Game Mode clicks (3.4): watch in the next game session.
 - Next: queue item 2, privacy pass, then push.
+
+## 2026-12-08 ~11:30 — Privacy pass (queue item 2)
+- Identities: all our commits = noreply address; others are upstream contributors. Fork's public refs: main + tag extension-v0.2.1 only.
+- Current tree: clean (hits are upstream/third-party emails, public debug keys of xbuild, dummy IPs in vscode-extension tests). No secrets tracked (.signing/ ignored). Signing cert = CN=Android Debug.
+- APK (dev-bbd79c6): no home paths, serial, model or personal names in any file, guest-overlay.tar or the Turnip blob; seed files are generic configs.
+- Removed now: a YouTube test-video link from the notes.
+- In PUBLIC history only: one dev-notes line in f5bfcc6 (a note about the network setup, since removed from the tree), plus the YouTube link. Removing them from history = rewrite + force-push of fork/main: user's call.
