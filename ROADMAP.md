@@ -188,10 +188,18 @@ Open:
      Java class names and the guest's `localdesktop-*` files keep upstream's names, so merges stay
      easy. Builds are signed with the fork's release key through `scripts/sign-apk`; the key is
      kept outside the repo.
-   - Next: move the existing Linux install into the new app on the test phone (copy on the phone,
-     then relink proot's absolute link2symlink paths, as in the notes), and re-grant its Android
-     permissions. Create the GitHub organization `pocketpenguinapp` and transfer the repo there as `pocket-penguin` (the app ID `io.github.pocketpenguinapp` follows the organization, so the app no longer carries a personal username). Turn off upstream's workflows that
-     need upstream's accounts (Google Play, website). Build a non-debuggable release APK.
+   - Done 2026-12-08: repo moved to github.com/PocketPenguinApp/pocket-penguin (upstream's workflows
+     off: Actions disabled). Own version in manifest.yaml (0.1.0, code 100 = major*10000 +
+     minor*100 + patch; raise for every release). The Docker build exports a debug APK (for
+     development; the device tools need it) and an unsigned release APK (for publishing); both
+     are signed with `scripts/sign-apk`. Release build checked: every Java class and method the
+     Rust side calls by name survives shrinking. Store text in `fastlane/metadata/android/en-US/`
+     (credits upstream and this fork).
+   - Next: test the release build on the phone, then move the existing Linux install into the new
+     app (copy on the phone, relink proot's absolute link2symlink paths, as in the notes) and
+     re-grant its Android permissions. Store screenshots (the owner takes them; nothing on the
+     phone may capture its screen). Publish v0.1.0 on GitHub Releases, then ask IzzyOnDroid.
+     A release workflow on GitHub Actions can come later; it needs the key as a repo secret.
    - Channels, in order: signed GitHub Releases (works with Obtainium) → IzzyOnDroid (fastlane
      store text and screenshots in the repo, crediting both upstream and this fork) → F-Droid's
      main catalogue, once its own servers can build every bundled binary from source (proot,

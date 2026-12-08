@@ -1,0 +1,17 @@
+<p><b>Pocket Penguin</b> runs a full Arch Linux ARM desktop on your Android phone or tablet, with no root needed. Linux runs in a proot container inside the app, and the app shows its desktop through its own Wayland compositor.</p>
+
+<ul>
+<li><b>KDE Plasma Mobile on the GPU</b> (Turnip Vulkan driver and Zink on Adreno GPUs, zero-copy buffers), or Xfce</li>
+<li><b>Sound</b> through PipeWire to Android's audio output</li>
+<li><b>Clipboard sharing</b> with Android, text and images</li>
+<li><b>Game controllers</b>, each presented to Linux as itself, with gyro where Android provides it</li>
+<li><b>Steam</b> (x86 games through FEX) in a Game Mode session at the screen's full resolution</li>
+<li><b>Sleep</b>: Linux pauses while the app is in the background and resumes where it was</li>
+<li>Android notifications on the Linux desktop, the Android keyboard in Linux apps, Linux updates from the desktop</li>
+</ul>
+
+<p>Pocket Penguin works best with a large screen, a keyboard and a mouse, but touch works too. Only 64-bit ARM devices are supported. Plasma Mobile on the GPU needs a Qualcomm Adreno GPU; other GPUs fall back to software drawing.</p>
+
+<p><b>Credit:</b> Pocket Penguin is a community fork of <a href="https://github.com/localdesktop/localdesktop.github.io">Local Desktop</a>, and all credit for the original app goes to the Local Desktop developers. Source code and changes of this fork: <a href="https://github.com/PocketPenguinApp/pocket-penguin">github.com/PocketPenguinApp/pocket-penguin</a>. Pocket Penguin isn't endorsed by or affiliated with the Local Desktop project.</p>
+
+<p><b>Non-free add-ons:</b> Steam and most games are proprietary software that the app can download and run in Linux; the app itself is free software under the GPL-3.0.</p>

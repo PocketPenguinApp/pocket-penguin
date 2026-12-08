@@ -36,7 +36,8 @@ WORKDIR /app
 # Persistent debug signing key, so rebuilt APKs can upgrade an installed one
 COPY .signing/debug.keystore /root/.android/debug.keystore
 
-# Compile APK. The caches keep crates, Gradle and incremental build output between builds;
+# Compile the APKs (debug for development, unsigned release for publishing; sign either with
+# scripts/sign-apk). The caches keep crates, Gradle and incremental build output between builds;
 # the APK is copied out of the cached target dir so the artifact stage can export it.
 RUN --mount=type=cache,id=ld-cargo-registry,target=/root/.cargo/registry \
     --mount=type=cache,id=ld-cargo-git,target=/root/.cargo/git \
@@ -45,8 +46,11 @@ RUN --mount=type=cache,id=ld-cargo-registry,target=/root/.cargo/registry \
     source $HOME/.cargo/env \
     && x build --release --platform android --arch arm64 --format apk \
     && mkdir -p /out/x/release/android/gradle/app/build/outputs/apk/debug \
+        /out/x/release/android/gradle/app/build/outputs/apk/release \
     && cp target/x/release/android/gradle/app/build/outputs/apk/debug/app-debug.apk \
-        /out/x/release/android/gradle/app/build/outputs/apk/debug/
+        /out/x/release/android/gradle/app/build/outputs/apk/debug/ \
+    && cp target/x/release/android/gradle/app/build/outputs/apk/release/*.apk \
+        /out/x/release/android/gradle/app/build/outputs/apk/release/
 
 # Only the APK leaves the build, so `docker build --output` skips exporting the 10+ GB image
 FROM scratch AS artifact

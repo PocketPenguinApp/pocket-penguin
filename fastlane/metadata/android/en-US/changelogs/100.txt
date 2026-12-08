@@ -1,0 +1,1 @@
+First Pocket Penguin release, based on Local Desktop 3.4.1 with this fork's changes: Plasma Mobile on the GPU, a hybrid frame loop, Steam with FEX in Game Mode, controllers with gyro, guest sleep, image clipboard sharing, Android notifications and keyboard in Linux, and Linux updates from the desktop.
