@@ -36,8 +36,9 @@ One list of everything open, in order; the sections below hold the details.
    with the no-reply address; two personal lines scrubbed from history; pushed.
 3. **Release as Pocket Penguin: GitHub Releases, IzzyOnDroid, then F-Droid** (4.8). In progress:
    identity, signing, 0.1.0 builds and store text done; the test phone runs Pocket Penguin with
-   its moved Linux install. Left: notification access on the phone, hands-on check,
-   screenshots, publish v0.1.0, then IzzyOnDroid. How-to: [docs/releasing.md](docs/releasing.md).
+   its moved Linux install. **0.1.0 published 2026-12-08** on GitHub Releases (tag `pp-v0.1.0`);
+   the old app is removed from the test phone. Left: the IzzyOnDroid inclusion request, then
+   F-Droid's main catalogue (from-source builds). How-to: [docs/releasing.md](docs/releasing.md).
 4. **Wide-gamut, 10-bit and HDR displays** (4.6).
 5. **Desktop terminal and SSH shortcuts** (4.2).
 6. **Android keyboard text beyond ASCII** (2.0).

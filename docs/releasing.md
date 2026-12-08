@@ -69,7 +69,8 @@ update can ever be published under this app ID again.**
 2. `make build-docker BUILD_ID=pp-<version>`; sign both APKs.
 3. Install the **release** APK on a device and check it starts (setup page, proot, session). Then
    put the debug APK back if you need the device tools (same key and version: `adb install -r`).
-4. Commit, tag `v<version>`, push.
+4. Commit, tag `pp-v<version>` (e.g. `pp-v0.1.0`), push the tag. Not `v<version>`: upstream's
+   tags `v0.1.0` to `v3.x` already use those names, and a clone that fetches both repos would clash.
 5. Create the GitHub release for the tag and attach the signed release APK as
    `pocket-penguin-<version>.apk`. This is where IzzyOnDroid takes the APK from.
 6. IzzyOnDroid (the F-Droid-compatible repository users add to the F-Droid app) picks up new GitHub
