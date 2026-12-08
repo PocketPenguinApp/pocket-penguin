@@ -385,7 +385,7 @@ def apply():
                    notable=[])
         if ui:
             ui.notify("Linux updated", f"{count} package{'s' if count != 1 else ''} updated. "
-                      "Restart Local Desktop to start using them." if count else "Already up to date.")
+                      "Restart Pocket Penguin to start using them." if count else "Already up to date.")
     else:
         reason = last_error or f"pacman exited with {status}"
         save_state(last_update=started, last_update_result=reason, last_update_count=0)

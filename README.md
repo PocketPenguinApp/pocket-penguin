@@ -1,10 +1,18 @@
-# Local Desktop
+# Pocket Penguin
 
-Local Desktop helps you run a desktop Linux environment on your Android device.
+Pocket Penguin runs a full Linux desktop on your Android phone, with no root needed: a rootless
+mobile Linux desktop container with Plasma Mobile on the GPU, sound, clipboard sharing, and Steam
+games through FEX.
 
-> **This fork** adds Plasma Mobile on the GPU (Turnip on KGSL, Zink, zero-copy buffers), a hybrid
-> frame loop, and Steam with FEX in a Game Mode session. Current goals and open work:
-> [ROADMAP.md](ROADMAP.md). Frame loop design and test results: [docs/frame-loop.md](docs/frame-loop.md).
+> **Credit:** Pocket Penguin is a community fork of [Local Desktop](https://github.com/localdesktop/localdesktop.github.io),
+> and all credit for the original app goes to the Local Desktop developers. This fork adds Plasma
+> Mobile on the GPU (Turnip on KGSL, Zink, zero-copy buffers), a hybrid frame loop, guest sleep,
+> and Steam with FEX in a Game Mode session. It isn't endorsed by or affiliated with the Local
+> Desktop project. Current goals and open work: [ROADMAP.md](ROADMAP.md). Frame loop design and
+> test results: [docs/frame-loop.md](docs/frame-loop.md).
+>
+> The rest of this README, and the manuals and file names that say "Local Desktop", come from
+> upstream and still apply.
 
 **Note**: It is expected that you already have a usable desktop experience, i.e., a large enough display (tablet or DEX), a physical keyboard, and optionally a mouse/trackpad. **Local Desktop aims to bridge the gap between the two platforms, not trying to "simulate" the desktop experience by introducing inconvenient interactions**.
 

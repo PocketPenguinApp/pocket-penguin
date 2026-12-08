@@ -3,7 +3,7 @@
 # Restarts the app, which ends the running session, then compares KWin's screen with Android's
 # window. Fails if KWin is still at its default 1024x768. Keep the phone still while it runs.
 # Usage: ld-firstsize
-PKG=${LD_PKG:-io.github.localdesktop}
+PKG=${LD_PKG:-io.github.pocketpenguinapp}
 PROBE='P=$(pidof -s plasmashell); [ -n "$P" ] || exit 1
 export $(tr "\0" "\n" </proc/$P/environ | grep ^DBUS_SESSION_BUS_ADDRESS=)
 cat > /tmp/ld-firstsize.js <<JS

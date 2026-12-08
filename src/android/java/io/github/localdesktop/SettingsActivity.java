@@ -31,7 +31,7 @@ import java.util.Date;
 import org.json.JSONObject;
 
 /**
- * Local Desktop's settings, opened from the app's page in Android's settings. It runs in its own
+ * Pocket Penguin's settings, opened from the app's page in Android's settings. It runs in its own
  * process, so a desktop that is stuck or keeps crashing can still be fixed from here.
  *
  * The desktop reads these when it starts (see `core::config` and `ApplicationContext`), and
@@ -58,7 +58,7 @@ public final class SettingsActivity extends Activity {
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(16), dp(8), dp(16), dp(24));
         TextView title = new TextView(this);
-        title.setText("Local Desktop settings");
+        title.setText("Pocket Penguin settings");
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
         title.setPadding(0, dp(24), 0, 0);
         list.addView(title);
@@ -74,14 +74,14 @@ public final class SettingsActivity extends Activity {
         heading(list, "Background");
         texts[4] = field(list, "Sleep after (minutes)", false);
         texts[4].setInputType(InputType.TYPE_CLASS_NUMBER);
-        note(list, "When Local Desktop is in the background this long, Linux goes to sleep: every program pauses where it is and carries on when you come back. Nothing closes. Playing sound, a download or a package update keeps it awake, and the time counts from when they stop. 0 never sleeps.");
+        note(list, "When Pocket Penguin is in the background this long, Linux goes to sleep: every program pauses where it is and carries on when you come back. Nothing closes. Playing sound, a download or a package update keeps it awake, and the time counts from when they stop. 0 never sleeps.");
 
         heading(list, "Linux updates");
         note(list, updateStatus());
-        note(list, "Local Desktop checks for Arch Linux updates about once a day while the desktop runs, and a notification says when some are waiting. To install them, open Update Linux on the desktop, or tap the notification there.");
+        note(list, "Pocket Penguin checks for Arch Linux updates about once a day while the desktop runs, and a notification says when some are waiting. To install them, open Update Linux on the desktop, or tap the notification there.");
 
         heading(list, "Commands");
-        note(list, "How Local Desktop checks for, installs and starts the desktop environment.");
+        note(list, "How Pocket Penguin checks for, installs and starts the desktop environment.");
         note(list, "/etc/localdesktop/localdesktop.toml in Linux, if there is one, overrides what it sets of these and the switches above: an installer there (such as the Plasma Mobile one) chooses its desktop that way.");
         texts[1] = field(list, "Check", true);
         texts[2] = field(list, "Install", true);
@@ -104,7 +104,7 @@ public final class SettingsActivity extends Activity {
             }
         });
         Button restart = new Button(this);
-        restart.setText("Restart Local Desktop");
+        restart.setText("Restart Pocket Penguin");
         restart.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View view) {
@@ -117,7 +117,10 @@ public final class SettingsActivity extends Activity {
         buttons.addView(restore);
         buttons.addView(restart);
         list.addView(buttons);
-        note(list, "Changes apply the next time Local Desktop starts.");
+        note(list, "Changes apply the next time Pocket Penguin starts.");
+
+        heading(list, "About");
+        note(list, "Pocket Penguin is a community fork of Local Desktop. All credit for the original app goes to the Local Desktop developers: github.com/localdesktop/localdesktop.github.io. Fork source and changes: github.com/pocketpenguinapp/pocket-penguin. Not endorsed by or affiliated with the Local Desktop project. Free software under the GPL-3.0.");
 
         // Opens at the top, without a field taking focus and bringing up the keyboard.
         list.setFocusableInTouchMode(true);
@@ -196,7 +199,7 @@ public final class SettingsActivity extends Activity {
         }
         Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
         if (launch == null) {
-            Toast.makeText(this, "Open Local Desktop to apply the changes.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Open Pocket Penguin to apply the changes.", Toast.LENGTH_LONG).show();
             return;
         }
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
@@ -228,7 +231,7 @@ public final class SettingsActivity extends Activity {
         long updated = state.optLong("last_update", 0);
         String result = state.optString("last_update_result", "");
         if (updated == 0) {
-            text.append("Last update: none through Local Desktop yet.");
+            text.append("Last update: none through Pocket Penguin yet.");
         } else if (result.equals("ok")) {
             text.append("Last update: ").append(format.format(new Date(updated * 1000)))
                     .append(", ").append(state.optInt("last_update_count", 0)).append(" packages.");

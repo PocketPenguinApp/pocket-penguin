@@ -6,7 +6,7 @@
 # Usage: build.sh <name> [glib2-devel package file]
 set -eu
 NAME=$1; GLIBDEV=${2:-}
-PKG=${LD_PKG:-io.github.localdesktop}
+PKG=${LD_PKG:-io.github.pocketpenguinapp}
 HERE=$(cd "$(dirname "$0")" && pwd)
 STAGE=/root/build/$NAME
 adb shell "run-as $PKG sh -c 'rm -rf files/arch$STAGE && mkdir -p files/arch$STAGE'"

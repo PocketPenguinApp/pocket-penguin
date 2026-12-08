@@ -23,7 +23,7 @@ import subprocess
 import sys
 import time
 
-PKG = os.environ.get("LD_PKG", "io.github.localdesktop")
+PKG = os.environ.get("LD_PKG", "io.github.pocketpenguinapp")
 ACTIVITY = f"{PKG}/android.app.NativeActivity"
 RUN = os.path.expanduser("~/bin/ld-run")
 SHELL_PROC = os.environ.get("SHELL_PROC", "plasmashell")

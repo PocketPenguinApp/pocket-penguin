@@ -7,8 +7,8 @@
 # and warns if it is a CPU one.
 # Needs the app running with files/frame-stats present (the app reads it at start).
 # Usage: ld-framebench [label]
-# LD_PKG picks the app: io.github.localdesktop (default) or app.polarbear (builds before the rename).
-PKG=${LD_PKG:-io.github.localdesktop}
+# LD_PKG picks the app: io.github.pocketpenguinapp (default) or io.github.localdesktop (builds before the Pocket Penguin rename).
+PKG=${LD_PKG:-io.github.pocketpenguinapp}
 # SHELL_PROC: the session process whose environment launched apps get (plasmashell; xfce4-panel
 # for the Xfce session).
 SHELL_PROC=${SHELL_PROC:-plasmashell}

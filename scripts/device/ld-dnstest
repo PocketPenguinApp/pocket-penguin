@@ -3,7 +3,7 @@
 # change, with Android's default network and whether a lookup in the guest works, until the time is up.
 # Change the network yourself meanwhile (Wi-Fi, mobile data, a VPN).
 # Usage: ld-dnstest [seconds, default 120] [host to look up, default example.com]
-PKG=${LD_PKG:-io.github.localdesktop}
+PKG=${LD_PKG:-io.github.pocketpenguinapp}
 HERE=$(dirname "$(readlink -f "$0")")
 SECS=${1:-120}
 HOST=${2:-example.com}

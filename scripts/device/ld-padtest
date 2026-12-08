@@ -8,6 +8,7 @@ that Steam's libfakeinput reads. The app must be in the foreground, with the ses
 Usage: ld-padtest
 """
 import json, os, re, subprocess, sys, time
+PKG = os.environ.get("LD_PKG", "io.github.pocketpenguinapp")
 
 RUN = os.path.expanduser("~/bin/ld-run")
 EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
@@ -111,10 +112,10 @@ def check(name, want_buttons=(), **want_axes):
 
 
 def main():
-    subprocess.run(["adb", "shell", "am start -n io.github.localdesktop/android.app.NativeActivity"], capture_output=True)
+    subprocess.run(["adb", "shell", "am start -n " + PKG + "/android.app.NativeActivity"], capture_output=True)
     time.sleep(2)
     top = subprocess.run(["adb", "shell", "dumpsys activity activities | grep -m1 topResumedActivity"], capture_output=True, text=True).stdout
-    if "io.github.localdesktop" not in top:
+    if PKG not in top:
         sys.exit("the app isn't in the foreground (a lock screen?)")
     global slot
     pad = Pad()

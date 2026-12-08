@@ -53,4 +53,4 @@ launch = "/usr/local/bin/startplasmamobile-localdesktop"
 # Plasma Mobile is touch-first: send real touches (drag, flick, edge swipes) instead of mouse emulation.
 native_touch = true
 EOF
-echo "== Done. Restart Local Desktop to start Plasma Mobile."
+echo "== Done. Restart Pocket Penguin to start Plasma Mobile."

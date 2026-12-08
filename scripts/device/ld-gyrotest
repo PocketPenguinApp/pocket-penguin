@@ -14,6 +14,7 @@ Usage: ld-gyrotest              the check above
                                    back and forth (2 s each way), to watch Steam's controller test
 """
 import json, os, re, subprocess, sys, time
+PKG = os.environ.get("LD_PKG", "io.github.pocketpenguinapp")
 
 EXEC = os.path.expanduser("~/bin/ld-exec")
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -48,7 +49,7 @@ HELPER_PATH = "/tmp/ld-gyrotest.py"
 
 
 def install_helper():
-    subprocess.run(["adb", "shell", "run-as io.github.localdesktop sh -c 'cat > files/arch%s'" % HELPER_PATH],
+    subprocess.run(["adb", "shell", "run-as " + PKG + " sh -c 'cat > files/arch%s'" % HELPER_PATH],
                    input=HELPER, text=True, check=True)
 
 
@@ -101,7 +102,7 @@ def wave(seconds):
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--wave":
         return wave(float(sys.argv[2]))
-    subprocess.run(["adb", "shell", "am start -n io.github.localdesktop/android.app.NativeActivity"], capture_output=True)
+    subprocess.run(["adb", "shell", "am start -n " + PKG + "/android.app.NativeActivity"], capture_output=True)
     time.sleep(1)
     subprocess.run(["adb", "logcat", "-c"])
     register = open(os.path.join(HERE, "data", "sony_dualshock4_usb_register.json")).read()

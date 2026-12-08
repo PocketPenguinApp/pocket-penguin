@@ -149,7 +149,7 @@ public final class SessionService extends Service {
                 : new Notification.Builder(context);
         return builder
                 .setSmallIcon(android.R.drawable.ic_menu_manage)
-                .setContentTitle("Local Desktop")
+                .setContentTitle("Pocket Penguin")
                 .setContentText(text)
                 .setOngoing(true)
                 .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))

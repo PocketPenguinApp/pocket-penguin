@@ -4,8 +4,8 @@
 # frame-time percentiles), plus the CPU time the app's processes used meanwhile.
 # BROWSER=firefox|brave plays a YouTube video fullscreen first; BROWSER=none (default) measures the
 # idle desktop. Usage: ld-shadejank <label> [cycles, default 15]
-# LD_PKG picks the app: io.github.localdesktop (default) or app.polarbear (builds before the rename).
-PKG=${LD_PKG:-io.github.localdesktop}
+# LD_PKG picks the app: io.github.pocketpenguinapp (default) or io.github.localdesktop (builds before the Pocket Penguin rename).
+PKG=${LD_PKG:-io.github.pocketpenguinapp}
 # SHELL_PROC: the session process whose environment launched apps get (plasmashell; xfce4-panel
 # for the Xfce session).
 SHELL_PROC=${SHELL_PROC:-plasmashell}

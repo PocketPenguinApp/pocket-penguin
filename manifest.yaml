@@ -11,21 +11,21 @@ android:
     - assets/libs
   gradle: true
   manifest:
-    package: io.github.localdesktop
+    package: io.github.pocketpenguinapp
     sdk:
       min_sdk_version: 24
       target_sdk_version: 36
     application:
-      label: "Local Desktop"
+      label: "Pocket Penguin"
       extract_native_libs: true # Required for proot invocations
       use_cleartext_traffic: true # Required for connecting to ws://127.0.0.1, see assets/setup-progress.html
       activities:
         # The desktop: android.app.NativeActivity, filled in by the build.
         - {}
-        # "Local Desktop settings" in App info. Its own process, so it still opens while the
+        # "Pocket Penguin settings" in App info. Its own process, so it still opens while the
         # desktop is stuck, and can restart it.
         - name: io.github.localdesktop.SettingsActivity
-          label: "Local Desktop settings"
+          label: "Pocket Penguin settings"
           process: ":settings"
           theme: "@android:style/Theme.DeviceDefault.Settings"
           exported: true
@@ -61,7 +61,7 @@ android:
               resource: "@xml/keyboard_accessibility_service"
       providers:
         - name: io.github.localdesktop.ClipboardProvider
-          authorities: io.github.localdesktop.clipboard
+          authorities: io.github.pocketpenguinapp.clipboard
           exported: false
           grant_uri_permissions: true
       meta_data:

@@ -10,7 +10,7 @@ Needs the runner in the session and the app in the foreground. It takes over the
 """
 import argparse, os, re, subprocess, sys, time
 
-PKG = os.environ.get("LD_PKG", "io.github.localdesktop")
+PKG = os.environ.get("LD_PKG", "io.github.pocketpenguinapp")
 ACTIVITY = f"{PKG}/android.app.NativeActivity"
 RUN = os.path.expanduser("~/bin/ld-run")
 D = "/tmp/hiddenrate"

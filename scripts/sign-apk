@@ -1,0 +1,51 @@
+#!/bin/sh
+# Signs an APK with the Pocket Penguin release key, so every build (dev or release) can update the
+# installed app without uninstalling it (which would delete the Linux install).
+#
+#   scripts/sign-apk IN.apk OUT.apk
+#
+# The key never enters the repo. It is read from $PP_SIGNING_DIR (default ~/.pocketpenguin-signing),
+# which holds release.jks (alias pocketpenguin). The password comes from, in order:
+#   $PP_PASS_CMD   a command that prints it, e.g. a password manager's CLI
+#   $dir/password  a file (discouraged: keep the password apart from the key)
+#   a prompt
+# Runs apksigner from the build's Docker image, so no local Android SDK is needed.
+set -eu
+in=$1 out=$2
+dir=${PP_SIGNING_DIR:-$HOME/.pocketpenguin-signing}
+image=${PP_SIGN_IMAGE:-alvrme/alpine-android:android-30-jdk17}
+[ -r "$dir/release.jks" ] || { echo "No key in $dir" >&2; exit 1; }
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+chmod 700 "$work"
+cp "$in" "$work/in.apk"
+# A private copy of the key for this run only (deleted on exit): with SELinux (e.g. Fedora) a
+# container can only read a mount relabelled with :z, and the key's own folder stays unlabelled.
+mkdir -m 700 "$work/k"
+cp "$dir/release.jks" "$work/k/"
+( umask 077
+  if [ -n "${PP_PASS_CMD:-}" ]; then
+    # Retried: a password manager's network fetch can fail now and then.
+    for try in 1 2 3; do
+      sh -c "$PP_PASS_CMD" 2>/dev/null | head -n 1 > "$work/k/password"
+      [ -s "$work/k/password" ] && break
+      echo "Password fetch failed (try $try of 3)" >&2; sleep 2
+    done
+  elif [ -r "$dir/password" ]; then
+    cp "$dir/password" "$work/k/password"
+  else
+    printf "Release key password: " >&2
+    stty -echo < /dev/tty; IFS= read -r pw < /dev/tty; stty echo < /dev/tty; echo >&2
+    printf "%s\n" "$pw" > "$work/k/password"
+  fi )
+[ -s "$work/k/password" ] || { echo "No password" >&2; exit 1; }
+docker run --rm -v "$work:/w:z" "$image" sh -c '
+  set -e
+  bt=$(ls -d /opt/sdk/build-tools/* "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)
+  "$bt/zipalign" -c -p 4 /w/in.apk >/dev/null 2>&1 || { "$bt/zipalign" -f -p 4 /w/in.apk /w/al.apk && mv /w/al.apk /w/in.apk; }
+  "$bt/apksigner" sign --ks /w/k/release.jks --ks-key-alias pocketpenguin \
+    --ks-pass file:/w/k/password --out /w/out.apk /w/in.apk
+  "$bt/apksigner" verify --print-certs /w/out.apk | grep -E "Signer #1 certificate (DN|SHA-256)"
+  chmod 644 /w/out.apk'
+cp "$work/out.apk" "$out"
+echo "Signed: $out"

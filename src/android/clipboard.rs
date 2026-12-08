@@ -520,7 +520,7 @@ fn write_android_clipboard(env: &mut JNIEnv, android_app: &AndroidApp, item: &Cl
         if manager.is_null() {
             return Ok(());
         }
-        let label = env.new_string("Local Desktop")?;
+        let label = env.new_string("Pocket Penguin")?;
         let clip = if item.is_image() {
             let resolver = env
                 .call_method(

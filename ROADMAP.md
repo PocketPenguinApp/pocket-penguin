@@ -33,7 +33,7 @@ One list of everything open, in order; the sections below hold the details.
    shared-memory errors). Game Mode clicks (3.4) moved to item 8 (seen once; #299 may have
    fixed it).
 2. **Privacy pass** (4.7), then push `main` to the fork.
-3. **F-Droid release** (4.8).
+3. **Release as Pocket Penguin: GitHub Releases, IzzyOnDroid, then F-Droid** (4.8).
 4. **Wide-gamut, 10-bit and HDR displays** (4.6).
 5. **Desktop terminal and SSH shortcuts** (4.2).
 6. **Android keyboard text beyond ASCII** (2.0).
@@ -181,8 +181,22 @@ Open:
    games where the guest can produce them.
 7. **Privacy pass before publishing** (added 2026-12-08): check the repo, its full history, the
    APK and its assets for credentials, personal details and device or network identifiers.
-8. **F-Droid release** (added 2026-12-08): get the APK into F-Droid (own repo or the main index):
-   reproducible build from source, no proprietary blobs or the reasons they're allowed, metadata.
+8. **Release as Pocket Penguin** (added 2026-12-08). The fork has its own identity, so it can be
+   installed next to upstream and listed in stores without posing as it.
+   - Done: name **Pocket Penguin**, app ID `io.github.pocketpenguinapp`, its own
+     clipboard provider address, credit to upstream in the README and the settings page (About).
+     Java class names and the guest's `localdesktop-*` files keep upstream's names, so merges stay
+     easy. Builds are signed with the fork's release key through `scripts/sign-apk`; the key is
+     kept outside the repo.
+   - Next: move the existing Linux install into the new app on the test phone (copy on the phone,
+     then relink proot's absolute link2symlink paths, as in the notes), and re-grant its Android
+     permissions. Create the GitHub organization `pocketpenguinapp` and transfer the repo there as `pocket-penguin` (the app ID `io.github.pocketpenguinapp` follows the organization, so the app no longer carries a personal username). Turn off upstream's workflows that
+     need upstream's accounts (Google Play, website). Build a non-debuggable release APK.
+   - Channels, in order: signed GitHub Releases (works with Obtainium) → IzzyOnDroid (fastlane
+     store text and screenshots in the repo, crediting both upstream and this fork) → F-Droid's
+     main catalogue, once its own servers can build every bundled binary from source (proot,
+     PipeWire libraries, the AAudio sink, classes.dex, Turnip, gamescope, FEX libraries). Steam
+     support would carry the NonFreeAdd/NonFreeNet anti-features.
 
 ## Backlog (parked: not in the queue, 2026-12-08)
 - **Green or grayscale video frames in Chromium/Brave.** Worked around with
