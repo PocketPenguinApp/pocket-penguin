@@ -115,10 +115,12 @@ Open:
    - A real Steam update hasn't been seen through the progress notification yet (only replays).
 
 ### 4. Everyday use (added 2026-11-20, order not set)
-1. **Shared clipboard.** Copy in Android and paste in the desktop, and the other way round. Today
-   the compositor only passes the selection between desktop apps (`SelectionHandler` is empty) and
-   nothing reaches Android's clipboard. Bridge the Wayland selection (text first) to Android's
-   ClipboardManager in both directions.
+1. **Shared clipboard.** Done, with upstream's bridge (#360, `src/android/clipboard.rs`,
+   `ClipboardProvider`), which we start in the Plasma session too: text and images (png, jpeg,
+   webp) both ways. Images from Android reach Linux as PNG, the type Linux apps paste. Linux to
+   Android at once; Android to Linux when the app comes to the front (Android lets an app read
+   the clipboard only then). Password-manager copies stay in Linux. Open: a copy made in Android
+   while the desktop is already in front waits until the app is next brought to the front; files.
 2. **A desktop terminal that's good to use on the phone,** in place of Termux: pick a terminal,
    make sure the Android keyboard, touch scrolling, text selection and copy/paste work in it, and
    pin it to the Plasma Mobile launcher.
@@ -144,10 +146,10 @@ Open:
    and the delay counts from when they stop. Checked on the phone: asleep uses 0 CPU (guest and
    app), waking takes a few ms, and the sound and download rules hold. Open: a desktop on an
    external display that is unplugged while the app is hidden never sleeps (no "hidden" event).
-5. **Upstream changes** (added 2026-12-08): review what upstream has added since our last merge
-   and merge what fits. Upstream has its own clipboard sharing (text and images, #360), which
-   overlaps ours, plus pacman/AUR fixes (#357), pointer button recovery (#299) and a Firefox
-   shared-memory fix (#369).
+5. **Upstream changes.** Merged 2026-12-08: pacman -Syu, normal users and AUR builds (#357,
+   proot rebuilt with our patches), the clipboard above (#360), pointer button recovery (#299),
+   the Firefox tab crash fix (#369) and the new manual layout. The PipeWire package hold is gone.
+   Kept ours where both fixed the same thing (setup page on the main thread, GPU drivers).
 6. **Wide-gamut, 10-bit and HDR displays** (added 2026-12-08): make the most of phones whose
    screens have 10-bit color, a DCI-P3 gamut, color profiles and HDR, from the Android surface
    format and color space through the compositor to KWin's color management, and HDR video and

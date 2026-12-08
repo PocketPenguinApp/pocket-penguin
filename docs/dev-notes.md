@@ -1575,3 +1575,19 @@ Open bits: tapping the update notification on Android only opens the app; gamesc
 ## 2026-12-08 — Upstream review + plan (user approved all 4 steps)
 - origin/main has 10 commits past our merge base 43082a8: #357 proot meta-file fixes + `-H` + account-files pacman hook + PipeWire IgnorePkg hold REMOVED; #360 clipboard (text+images, labwc autostart only, FIFO+inotify in src/android/clipboard.rs, ClipboardProvider not exported, CLIPBOARD_STATE=sensitive stays in Linux); #362 setup WebView on UI thread; #299 pointer button state recovery (maybe ROADMAP 3.4); #369 MOZ_SHM_NO_SEALS=1; rest = website/CI. Trial merge: 14 conflicts (libproot*.so + classes.dex need rebuilds).
 - Plan: (1) commit sleep alone; our clipboard stays uncommitted (backup ~/localdesktop-bench/wip-20261208-clip-sleep/); (2) merge upstream, adopt upstream clipboard + start it in the Plasma session (WAYLAND_DISPLAY=wayland-2), remove ours (same /usr/local/bin path); (3) APK, user tests clipboard text+image both ways, Firefox, sound; (4) drop ours if upstream passes. Open question: PipeWire hold removal vs host-side PipeWire version match.
+
+## 2026-12-08 ~09:15 — Sleep committed, upstream merged (local, unpushed)
+- f9c91ad Guest sleep (split from the clipboard via hash-object/update-index). c9050fa merge of origin/main (aa408f5).
+- Resolutions: upstream clipboard adopted (Rust clipboard.rs + ClipboardProvider + sh script written by setup_xfce_wayland, which runs for Plasma too); Plasma session line starts it with WAYLAND_DISPLAY=wayland-2; wl-clipboard blob kept in guest/blobs/packages. Kept our SetupPage (upstream SetupWebView + proguard rule dropped) and our GPU setup (upstream setup_guest_mesa dropped). PipeWire hold now released every start (our update tool already lifted it per run; PipeWire 1.6.11 worked). proot rebuilt with build-patched.sh (our patches + #357 meta fixes, -H supported); classes.dex rebuilt in alvrme image (ClipboardProvider in, SetupWebView/ClipboardBridge out).
+- Our clipboard: `git stash` "our clipboard (2026-11-20)" + ~/localdesktop-bench/wip-20261208-clip-sleep/.
+- APK ~/localdesktop-bench/apks/dev-merge-f9c91ad-1.apk (= c9050fa code). Not installed yet: adb showed "unauthorized".
+- Follow-ups: localdesktop-update comment names PIPEWIRE_GUEST_LOCK_PACKAGES (now PIPEWIRE_LEGACY_LOCK_PACKAGES); ROADMAP clipboard item; drop stash if upstream clipboard passes.
+- User tests: clipboard text + image both ways in Plasma, password-manager copy stays in Linux, Firefox tabs, sound, mouse/touch clicks.
+
+## 2026-12-08 ~10:45 — Merge on the phone; image clipboard fix (UNCOMMITTED)
+- dev-merge-f9c91ad-1 installed (adb had lost its authorization: Android's 7-day timeout). User: text clipboard both ways OK, audio OK, touch OK (no game tested). Images failed.
+- Android→Linux: app sent image/jpeg (34115 B) and wl-copy offered only image/jpeg; Chromium (and most Linux apps) paste only image/png. Fix: clipboard.rs as_png() converts non-PNG Android images with BitmapFactory + Bitmap.compress(PNG) (falls back to the original if it fails or exceeds 32 MB). Installed dev-c9050fa-clippng-1, UNCOMMITTED.
+- Linux→Android: wl-copy --type image/png inside the session (ld-run) → "Linux to Android (image/png, 3448 bytes)" + Samsung copy toast: works. The user's copy produced no image event: source app unknown, ask.
+- Testing note: ld-exec's proot (--kill-on-exit) kills a forked wl-copy; use ld-run for clipboard tests.
+- 10:55: Android→Linux image arrived as image/png (134323 B), desktop clipboard offers valid PNG. Linux→Android PNG confirmed 10:40. User: assume it works, move on. Step 4: old clipboard stash dropped (backup stays in ~/localdesktop-bench/wip-20261208-clip-sleep/), localdesktop-update comment + ROADMAP 4.1/4.5 updated, committed with the PNG fix. Installed APK has the same code except the localdesktop-update comment.
+- Not yet checked: a game in Game Mode after the pointer-button change (#299).

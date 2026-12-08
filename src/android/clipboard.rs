@@ -17,7 +17,7 @@
 
 use crate::{android::utils::ndk::run_in_jvm, core::config};
 use jni::{
-    objects::{JObject, JString},
+    objects::{JObject, JString, JValue},
     sys::jobject,
     JNIEnv,
 };
@@ -449,7 +449,68 @@ fn read_uri_image(
     })();
     let _ = env.call_method(&stream, "close", "()V", &[]);
     let _ = env.exception_clear();
-    Ok(read_res?.map(|bytes| ClipItem { mime, bytes }))
+    let Some(bytes) = read_res? else {
+        return Ok(None);
+    };
+    Ok(Some(as_png(env, ClipItem { mime, bytes })))
+}
+
+/// Linux apps paste images as `image/png` (Chromium only takes that type), and `wl-copy` offers
+/// one type, so an Android image in any other format is converted with Android's own decoder.
+/// If that fails, or the PNG would be too big, the original goes through as it is.
+fn as_png(env: &mut JNIEnv, item: ClipItem) -> ClipItem {
+    if item.mime == "image/png" || item.mime == "image/svg+xml" {
+        return item;
+    }
+    let result = (|| -> jni::errors::Result<Option<Vec<u8>>> {
+        let input = env.byte_array_from_slice(&item.bytes)?;
+        let bitmap = env
+            .call_static_method(
+                "android/graphics/BitmapFactory",
+                "decodeByteArray",
+                "([BII)Landroid/graphics/Bitmap;",
+                &[JValue::Object(&input), 0.into(), (item.bytes.len() as i32).into()],
+            )?
+            .l()?;
+        if bitmap.is_null() {
+            return Ok(None);
+        }
+        let format = env
+            .get_static_field(
+                "android/graphics/Bitmap$CompressFormat",
+                "PNG",
+                "Landroid/graphics/Bitmap$CompressFormat;",
+            )?
+            .l()?;
+        let output = env.new_object("java/io/ByteArrayOutputStream", "()V", &[])?;
+        let compressed = env
+            .call_method(
+                &bitmap,
+                "compress",
+                "(Landroid/graphics/Bitmap$CompressFormat;ILjava/io/OutputStream;)Z",
+                &[(&format).into(), 100.into(), (&output).into()],
+            )?
+            .z()?;
+        let _ = env.call_method(&bitmap, "recycle", "()V", &[]);
+        if !compressed {
+            return Ok(None);
+        }
+        let png = env.call_method(&output, "toByteArray", "()[B", &[])?.l()?;
+        let png = jni::objects::JByteArray::from(png);
+        Ok(Some(env.convert_byte_array(&png)?))
+    })();
+    match result {
+        Ok(Some(png)) if !png.is_empty() && png.len() <= MAX_IMAGE_BYTES => ClipItem {
+            mime: "image/png".to_string(),
+            bytes: png,
+        },
+        Ok(_) => item,
+        Err(error) => {
+            log::warn!("Failed to convert the Android image to PNG: {error}");
+            let _ = env.exception_clear();
+            item
+        }
+    }
 }
 
 fn write_android_clipboard(env: &mut JNIEnv, android_app: &AndroidApp, item: &ClipItem) {

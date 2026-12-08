@@ -11,9 +11,9 @@ one. The check never touches the live sync databases: it syncs a copy under STAT
 installed-package database, so the system is never left half-updated by a check.
 
 Holds during an update: our gamescope (guest/pkgbuilds/gamescope) stays held, or Arch's would
-replace it. The app's PipeWire hold (PIPEWIRE_GUEST_LOCK_PACKAGES in src/android/proot/setup.rs)
-is lifted for the run, as first setup does, so PipeWire gets its fixes too and a pipewire split
-package can't move ahead of the rest. Any other IgnorePkg entry (the user's own) is kept.
+replace it. Older app versions held PipeWire (PIPEWIRE_LEGACY_LOCK_PACKAGES in
+src/android/proot/setup.rs); the app now removes that hold at every start, and this lifts it for
+the run too, in case an old hold is still there. Any other IgnorePkg entry (the user's own) is kept.
 
 The update never starts while Game Mode runs, and the daemon doesn't notify then either.
 State (last check, what's waiting, last update and its result) is JSON in STATE_FILE, which the
@@ -37,7 +37,7 @@ LOG_FILE = "/var/log/localdesktop-update.log"
 PACMAN_CONF = "/etc/pacman.conf"
 MIRRORLIST = "/etc/pacman.d/mirrorlist"
 LOCAL_DB = "/var/lib/pacman/local"
-# Kept in sync with PIPEWIRE_GUEST_LOCK_PACKAGES in src/android/proot/setup.rs.
+# Kept in sync with PIPEWIRE_LEGACY_LOCK_PACKAGES in src/android/proot/setup.rs.
 PIPEWIRE_HOLD = {
     "libpipewire", "pipewire", "pipewire-alsa", "pipewire-audio", "pipewire-jack", "pipewire-pulse",
     "pipewire-v4l2", "pipewire-zeroconf", "gst-plugin-pipewire", "wireplumber",
