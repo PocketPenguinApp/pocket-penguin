@@ -25,7 +25,33 @@ desktop fitting above it, and it goes away when the field loses focus (Plasma's 
 network as it changes. Notifications mirrored between the desktop and Android,
 dismissals included ([architecture](docs/architecture.md)).
 
-## Order of work (set 2026-10-30)
+## Queue (set 2026-12-08)
+One list of everything open, in order; the sections below hold the details.
+
+1. **Finish the cleanup** after the upstream merge. Done 2026-12-08: the phone runs `main`
+   (dev-bbd79c6); Firefox's content-process segfault is fixed by #369 (a page renders, no
+   shared-memory errors). Left: Game Mode clicks (3.4) were seen once, and #299 may have fixed
+   them; watch for it in the next game session.
+2. **Privacy pass** (4.7), then push `main` to the fork.
+3. **F-Droid release** (4.8).
+4. **Wide-gamut, 10-bit and HDR displays** (4.6).
+5. **Desktop terminal and SSH shortcuts** (4.2).
+6. **Android keyboard text beyond ASCII** (2.0).
+7. **Shade jank under the frame loop** (2.1).
+8. **Steam and games** (3): x86 games default to our FEX tool and the Golf With Your Friends
+   crash (3.3), Proton ARM64 and Windows games (3.5), controllers (Sony as DualShock 4/DualSense,
+   rumble, gyro as mouse, on-screen gamepad) (3.1), the smaller items (3.6).
+9. **App lifecycle follow-ups** (1): retest audio output switching, measure battery drain,
+   survive an activity destroy, the phantom process killer and wake lock.
+10. **Update follow-ups** (4.3): the update notification on Android, gamescope 3.17 rebase,
+    reporting `.pacnew` files.
+11. **Sleep and clipboard follow-ups** (4.4, 4.1): sleep after an external display is unplugged
+    while hidden; an Android copy while the desktop is in front; files on the clipboard.
+12. **Multiple displays** (2.2).
+13. **Backlog** (below): green video frames in Chromium, zero-copy options 2 and 3, Droid Deck
+    shims, the guest overlay deleting dropped files, dropping zink-kopper-shim.
+
+## Details by area (the order above wins)
 
 ### 1. App process lifecycle
 **Keep running in the background.** When the app is minimized and the phone is used for something
@@ -114,7 +140,7 @@ Open:
    - Plasma Mobile may not show .desktop Actions (Restart Steam).
    - A real Steam update hasn't been seen through the progress notification yet (only replays).
 
-### 4. Everyday use (added 2026-11-20, order not set)
+### 4. Everyday use (added 2026-11-20)
 1. **Shared clipboard.** Done, with upstream's bridge (#360, `src/android/clipboard.rs`,
    `ClipboardProvider`), which we start in the Plasma session too: text and images (png, jpeg,
    webp) both ways. Images from Android reach Linux as PNG, the type Linux apps paste. Linux to
@@ -168,7 +194,6 @@ Open:
 - From the Droid Deck review: preload shims (`robust`, `usr2`, `writewatch` for Wine, `kgslid`,
   `net`/`netif`, `pulseguard`) and the AAudio sinks if audio problems show up.
 - Small items:
-  - Firefox content processes segfault ("Shared memory PlatformHandle is not safe to map").
   - The guest overlay never deletes files dropped from the APK.
   - Drop zink-kopper-shim and `LIBGL_ALWAYS_SOFTWARE` once the QPainter path is gone.
 

@@ -1591,3 +1591,8 @@ Open bits: tapping the update notification on Android only opens the app; gamesc
 - Testing note: ld-exec's proot (--kill-on-exit) kills a forked wl-copy; use ld-run for clipboard tests.
 - 10:55: Android→Linux image arrived as image/png (134323 B), desktop clipboard offers valid PNG. Linux→Android PNG confirmed 10:40. User: assume it works, move on. Step 4: old clipboard stash dropped (backup stays in ~/localdesktop-bench/wip-20261208-clip-sleep/), localdesktop-update comment + ROADMAP 4.1/4.5 updated, committed with the PNG fix. Installed APK has the same code except the localdesktop-update comment.
 - Not yet checked: a game in Game Mode after the pointer-button change (#299).
+
+## 2026-12-08 ~11:05 — One queue; cleanup finished
+- User: one queue with everything, "finish the cleanup" at the top. ROADMAP now opens with "Queue (set 2026-12-08)", 13 items; the area sections are details. Follow it in order; ask only when an item is ambiguous.
+- Cleanup: installed dev-bbd79c6 (phone = git); removed the old /tmp/localdesktop-clipboard.sock. MOZ_SHM_NO_SEALS=1 reaches the KWin session; headless Firefox (MOZ_HEADLESS=1, --profile /tmp/x, --screenshot) rendered about:logo, no PlatformHandle errors → backlog item struck. Game Mode clicks (3.4): watch in the next game session.
+- Next: queue item 2, privacy pass, then push.
