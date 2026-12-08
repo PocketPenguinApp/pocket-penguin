@@ -72,13 +72,33 @@ update can ever be published under this app ID again.**
 4. Commit, tag `pp-v<version>` (e.g. `pp-v0.1.0`), push the tag. Not `v<version>`: upstream's
    tags `v0.1.0` to `v3.x` already use those names, and a clone that fetches both repos would clash.
 5. Create the GitHub release for the tag and attach the signed release APK as
-   `pocket-penguin-<version>.apk`. This is where IzzyOnDroid takes the APK from.
-6. IzzyOnDroid (the F-Droid-compatible repository users add to the F-Droid app) picks up new GitHub
-   releases once the app is listed there; its store text comes from
-   `fastlane/metadata/android/en-US/` (title, short and full description, changelogs, icon and
-   `images/phoneScreenshots/`). F-Droid's main catalogue is the goal after that.
+   `pocket-penguin-<version>.apk`.
+6. Publish the F-Droid repository: `scripts/publish-fdroid-repo` (below).
 
-F-Droid's main catalogue builds every app from source on its own servers, so it needs build
+## The F-Droid repository
+
+Pocket Penguin has its own F-Droid repository at `https://pocketpenguinapp.github.io/fdroid/repo`
+(GitHub Pages of `PocketPenguinApp/fdroid`, branch `gh-pages`). Users add it to the F-Droid app with
+the fingerprint, so F-Droid can check who signed it:
+
+    https://pocketpenguinapp.github.io/fdroid/repo?fingerprint=D2CA2085B3D0F24C4C5BC386941E429A6A3C3FC6C73CF4A2B2FDCB5792852BA9
+
+`scripts/publish-fdroid-repo` downloads every APK attached to a `pp-v*` GitHub release, adds the
+store text (`fastlane/metadata/android/en-US/`) and `fdroid/metadata/io.github.pocketpenguinapp.yml`
+(licence, links, anti-features), runs fdroidserver's `fdroid update` and `fdroid signindex` in
+Docker (`fdroid/Dockerfile`, a current fdroidserver from PyPI; built on first use) and pushes the
+result to `gh-pages`. `--no-push` builds into `target/fdroid-repo` only. Repository settings are in
+`fdroid/config.yml`; it holds no secrets.
+
+The index is signed with its own key, separate from the APK signing key:
+`$PP_SIGNING_DIR/fdroid-repo.p12` (alias `pocketpenguin-repo`), password from `$FDROID_PASS_CMD` or
+a prompt. Back it up like the release key: **if it's lost, users must remove and re-add the
+repository.**
+
+IzzyOnDroid was considered and skipped: its inclusion policy rejects apps whose code was written
+with AI assistance, which applies to this fork.
+
+F-Droid's main catalogue (the long-term goal) builds every app from source on its own servers, so it needs build
 recipes for each prebuilt binary the APK ships (proot, the PipeWire libraries and AAudio sink,
 `classes.dex`, Turnip, gamescope, the FEX libraries). Steam support would carry the
 `NonFreeAdd` and `NonFreeNet` anti-features.

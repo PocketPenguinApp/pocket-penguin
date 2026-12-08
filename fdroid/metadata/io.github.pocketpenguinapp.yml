@@ -1,0 +1,14 @@
+AuthorName: Pocket Penguin contributors
+Categories:
+  - System
+License: GPL-3.0-only
+WebSite: https://github.com/PocketPenguinApp/pocket-penguin
+SourceCode: https://github.com/PocketPenguinApp/pocket-penguin
+Changelog: https://github.com/PocketPenguinApp/pocket-penguin/releases
+AutoName: Pocket Penguin
+
+AntiFeatures:
+  NonFreeAdd:
+    en-US: Can install and run Steam and proprietary games inside the Linux desktop.
+  NonFreeNet:
+    en-US: Steam and its games use Valve's proprietary network services.

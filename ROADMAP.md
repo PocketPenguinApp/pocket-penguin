@@ -34,11 +34,12 @@ One list of everything open, in order; the sections below hold the details.
    fixed it).
 2. **Privacy pass** (4.7), then push `main` to the fork. Done 2026-12-08: author name `mcjennings`
    with the no-reply address; two personal lines scrubbed from history; pushed.
-3. **Release as Pocket Penguin: GitHub Releases, IzzyOnDroid, then F-Droid** (4.8). In progress:
+3. **Release as Pocket Penguin: its own F-Droid repository, then F-Droid's main catalogue** (4.8). In progress:
    identity, signing, 0.1.0 builds and store text done; the test phone runs Pocket Penguin with
    its moved Linux install. **0.1.0 published 2026-12-08** on GitHub Releases (tag `pp-v0.1.0`);
-   the old app is removed from the test phone. Left: the IzzyOnDroid inclusion request, then
-   F-Droid's main catalogue (from-source builds). How-to: [docs/releasing.md](docs/releasing.md).
+   the old app is removed from the test phone. **Own F-Droid repository live** at
+   https://pocketpenguinapp.github.io/fdroid/repo (IzzyOnDroid skipped: its policy rejects
+   AI-assisted code). Left: F-Droid's main catalogue (from-source builds). How-to: [docs/releasing.md](docs/releasing.md).
 4. **Wide-gamut, 10-bit and HDR displays** (4.6).
 5. **Desktop terminal and SSH shortcuts** (4.2).
 6. **Android keyboard text beyond ASCII** (2.0).
@@ -204,16 +205,17 @@ Open:
      `io.github.localdesktop` (558,371 entries on both sides, 4,348 symlinks repointed, none
      left or broken). The steps are now one tool, `scripts/device/ld-move-install`; only its
      relink logic has been tested on its own so far, not a full run; dbus reinstalled; settings copied.
-     The old app stays installed until the owner removes it.
-   - Next: notification access for the new app, a hands-on check, store screenshots (the owner
-     takes them; nothing may capture the phone's screen), publish v0.1.0 on GitHub Releases, ask
-     IzzyOnDroid. A release workflow on GitHub Actions can come later; it needs the key as a
-     repo secret.
+     Notification access granted; the owner checked it by hand; the old app was removed.
+   - Done: 0.1.0 on GitHub Releases (tag `pp-v0.1.0`) and in our own F-Droid repository
+     (`scripts/publish-fdroid-repo`, index signed with its own key). Store screenshots are the
+     owner's, with image metadata removed (phone screenshots name the device's firmware build).
+   - Next: F-Droid's main catalogue (from-source build recipes). Possibly a release workflow on
+     GitHub Actions later; it would need both keys as repo secrets.
    - Brave Origin Nightly updated to 1.103.7 on the test phone (AUR package built on the PC, as
      before). The "--no-sandbox" warning bar is hidden by a Chromium policy shipped in the guest
      files (README, "Guest files shipped in the APK").
-   - Channels, in order: signed GitHub Releases (where IzzyOnDroid takes the APK) → IzzyOnDroid (fastlane
-     store text and screenshots in the repo, crediting both upstream and this fork) → F-Droid's
+   - Channels, in order: signed GitHub Releases → our own F-Droid repository
+     (`scripts/publish-fdroid-repo`; store text from fastlane, crediting upstream and this fork) → F-Droid's
      main catalogue, once its own servers can build every bundled binary from source (proot,
      PipeWire libraries, the AAudio sink, classes.dex, Turnip, gamescope, FEX libraries). Steam
      support would carry the NonFreeAdd/NonFreeNet anti-features.

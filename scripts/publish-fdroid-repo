@@ -1,0 +1,105 @@
+#!/bin/sh
+# Builds Pocket Penguin's F-Droid repository and publishes it to GitHub Pages.
+#
+#   scripts/publish-fdroid-repo [--no-push]
+#
+# Users add https://pocketpenguinapp.github.io/fdroid/repo to the F-Droid app. The repository
+# holds every APK attached to a GitHub release of PocketPenguinApp/pocket-penguin (tag pp-v*),
+# the store text from fastlane/metadata/android/en-US and fdroid/metadata, and an index signed
+# with the repository key.
+#
+# Needs: docker, gh (signed in), git. The repository key is $PP_SIGNING_DIR/fdroid-repo.p12
+# (default ~/.pocketpenguin-signing); its password comes from $FDROID_PASS_CMD (a command that
+# prints it, e.g. a password manager CLI), else a prompt. The output is pushed to the gh-pages
+# branch of PocketPenguinApp/fdroid ($PP_FDROID_PAGES_REPO).
+set -eu
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+dir=${PP_SIGNING_DIR:-$HOME/.pocketpenguin-signing}
+pages=${PP_FDROID_PAGES_REPO:-PocketPenguinApp/fdroid}
+src=${PP_SOURCE_REPO:-PocketPenguinApp/pocket-penguin}
+image=${PP_FDROID_IMAGE:-pocketpenguin-fdroidserver}
+app=io.github.pocketpenguinapp
+push=1; [ "${1:-}" = "--no-push" ] && push=0
+[ -r "$dir/fdroid-repo.p12" ] || { echo "No repository key in $dir" >&2; exit 1; }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+chmod 700 "$work"
+mkdir -p "$work/ws/repo/icons" "$work/ws/metadata/$app/en-US" "$work/keys"
+cp "$HERE/fdroid/config.yml" "$work/ws/config.yml"
+chmod 600 "$work/ws/config.yml"
+cp "$HERE/fdroid/metadata/$app.yml" "$work/ws/metadata/"
+cp -r "$HERE/fastlane/metadata/android/en-US/." "$work/ws/metadata/$app/en-US/"
+# fdroidserver reads repo_icon next to config.yml and copies it into repo/icons itself.
+cp "$HERE/assets/icon.png" "$work/ws/icon.png"
+cp "$dir/fdroid-repo.p12" "$work/keys/"
+
+echo "== APKs from the GitHub releases of $src"
+gh release list -R "$src" --limit 100 --json tagName --jq '.[].tagName' | grep '^pp-v' | while read -r tag; do
+    gh release download "$tag" -R "$src" -p '*.apk' -D "$work/ws/repo" --skip-existing
+done
+ls "$work/ws/repo"/*.apk >/dev/null 2>&1 || { echo "No release APKs found" >&2; exit 1; }
+ls -1 "$work/ws/repo"/*.apk | sed 's|.*/|   |'
+
+# Password: from a command, else a prompt. Written only into the private work dir.
+( umask 077
+  if [ -n "${FDROID_PASS_CMD:-}" ]; then
+    for try in 1 2 3; do
+      sh -c "$FDROID_PASS_CMD" 2>/dev/null | head -n 1 > "$work/keys/pass"
+      [ -s "$work/keys/pass" ] && break; sleep 2
+    done
+  else
+    printf "F-Droid repository key password: " >&2
+    stty -echo < /dev/tty; IFS= read -r pw < /dev/tty; stty echo < /dev/tty; echo >&2
+    printf "%s\n" "$pw" > "$work/keys/pass"
+  fi )
+[ -s "$work/keys/pass" ] || { echo "No password" >&2; exit 1; }
+
+echo "== fdroid update"
+# The image (fdroid/Dockerfile: current fdroidserver from PyPI) is built on first use.
+docker image inspect "$image" >/dev/null 2>&1 || docker build -q -t "$image" "$HERE/fdroid" >/dev/null
+# :z lets an SELinux host (e.g. Fedora) share the private work dir with the container.
+docker run --rm -e HOST_IDS="$(id -u):$(id -g)" -v "$work/ws:/repo:z" -v "$work/keys:/keys:z" "$image" sh -c '
+  # Hand everything back to the host user, even if a step fails.
+  trap "chown -R $HOST_IDS /repo /keys" EXIT
+  set -e
+  export FDROID_KEYSTORE_PASS="$(cat /keys/pass)"
+  cd /repo
+  fdroid update --create-metadata --pretty --nosign 2>&1 | grep -vE "^$" | tail -20
+  fdroid signindex 2>&1 | tail -5
+  # The fingerprint users check when adding the repository: the index signer'"'"'s SHA-256.
+  keytool -printcert -jarfile repo/index-v1.jar | awk "/SHA256:/{print \$2; exit}" | tr -d : > /repo/fingerprint'
+rm -f "$work/keys/pass"
+for f in index-v1.jar index-v2.json entry.jar; do
+    [ -s "$work/ws/repo/$f" ] || { echo "fdroid update did not produce repo/$f" >&2; exit 1; }
+done
+
+if [ $push = 0 ]; then
+    rm -rf "$HERE/target/fdroid-repo"; mkdir -p "$HERE/target"
+    cp -r "$work/ws/repo" "$HERE/target/fdroid-repo"
+    echo "Built into target/fdroid-repo (not pushed)."
+    exit 0
+fi
+
+echo "== publish to $pages (gh-pages)"
+git clone -q --depth 1 --branch gh-pages "https://github.com/$pages.git" "$work/pages" 2>/dev/null ||
+    { mkdir "$work/pages" && git -C "$work/pages" init -q -b gh-pages && git -C "$work/pages" remote add origin "https://github.com/$pages.git"; }
+rm -rf "$work/pages/repo" "$work/pages/archive"
+cp -r "$work/ws/repo" "$work/pages/repo"
+[ -d "$work/ws/archive" ] && cp -r "$work/ws/archive" "$work/pages/archive"
+touch "$work/pages/.nojekyll"
+fp=$(cat "$work/ws/fingerprint")
+[ ${#fp} = 64 ] || { echo "Bad repository fingerprint: $fp" >&2; exit 1; }
+cat > "$work/pages/index.html" <<EOF
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Pocket Penguin F-Droid repository</title></head>
+<body><h1>Pocket Penguin F-Droid repository</h1>
+<p>Add this repository to the F-Droid app (open this link on the phone, or copy it into
+F-Droid's Settings &rarr; Repositories): <a href="https://pocketpenguinapp.github.io/fdroid/repo?fingerprint=$fp">https://pocketpenguinapp.github.io/fdroid/repo?fingerprint=$fp</a></p>
+<p>Repository key fingerprint (SHA-256): <code>$fp</code></p>
+<p>Source code: <a href="https://github.com/$src">github.com/$src</a></p></body></html>
+EOF
+git -C "$work/pages" add -A
+git -C "$work/pages" -c user.name="$(git -C "$HERE" config user.name)" -c user.email="$(git -C "$HERE" config user.email)" \
+    commit -q -m "Update the F-Droid repository" || { echo "Nothing changed."; exit 0; }
+git -C "$work/pages" push -q "git@github.com:$pages.git" gh-pages
+echo "Published: https://pocketpenguinapp.github.io/fdroid/repo"

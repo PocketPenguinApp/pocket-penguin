@@ -16,11 +16,16 @@ games through FEX.
 
 ## Install
 
-Pocket Penguin isn't published yet. It's headed for **F-Droid**: first through
-[IzzyOnDroid](https://apt.izzysoft.de/fdroid/), an F-Droid-compatible repository you add to the
-F-Droid app, then F-Droid's main catalogue once its servers can build every bundled component from
-source. Until then, build the APK yourself (see [Getting Started](#getting-started)). Only 64-bit
-ARM devices are supported.
+Pocket Penguin is distributed through its own **F-Droid** repository. In the
+[F-Droid](https://f-droid.org/) app, add this repository (open the link on the phone, or copy it
+into Settings → Repositories), then install Pocket Penguin from it; F-Droid keeps it updated:
+
+    https://pocketpenguinapp.github.io/fdroid/repo?fingerprint=D2CA2085B3D0F24C4C5BC386941E429A6A3C3FC6C73CF4A2B2FDCB5792852BA9
+
+The fingerprint lets F-Droid check the repository really is this project's. Only 64-bit ARM
+devices are supported. F-Droid's main catalogue is the long-term goal, once its servers can build
+every bundled component from source. You can also build the APK yourself (see
+[Getting Started](#getting-started)).
 
 Pocket Penguin is a separate app from upstream Local Desktop and can be installed next to it. To
 bring an existing Local Desktop Linux install across, see

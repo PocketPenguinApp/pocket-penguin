@@ -1,0 +1,16 @@
+# F-Droid repository for Pocket Penguin, built with fdroidserver by scripts/publish-fdroid-repo.
+# No secrets here: the repo signing key lives outside the repo ($PP_SIGNING_DIR/fdroid-repo.p12)
+# and its password comes from the environment.
+repo_url: https://pocketpenguinapp.github.io/fdroid/repo
+repo_name: Pocket Penguin
+repo_description: >-
+  The official F-Droid repository for Pocket Penguin, a rootless mobile Linux desktop container
+  for Android. Source: https://github.com/PocketPenguinApp/pocket-penguin
+repo_icon: icon.png
+archive_older: 3
+repo_keyalias: pocketpenguin-repo
+keystore: /keys/fdroid-repo.p12
+keystorepass: {env: FDROID_KEYSTORE_PASS}
+keypass: {env: FDROID_KEYSTORE_PASS}
+keydname: CN=Pocket Penguin F-Droid repository
+make_current_version_link: false
