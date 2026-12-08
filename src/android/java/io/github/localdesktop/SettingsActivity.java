@@ -40,7 +40,7 @@ import org.json.JSONObject;
 public final class SettingsActivity extends Activity {
     static final String PREFERENCES = "settings";
     static final String DEFAULTS = "defaults";
-    private static final String[] TEXTS = {"username", "check", "install", "launch"};
+    private static final String[] TEXTS = {"username", "check", "install", "launch", "sleep_minutes"};
     /** The on/off settings, by key; their defaults are in the defaults preferences. */
     private static final String[] SWITCHES = {"android_keyboard", "native_touch"};
 
@@ -70,6 +70,11 @@ public final class SettingsActivity extends Activity {
         note(list, "Touches reach the desktop as touches, for touch-first desktops such as Plasma Mobile, which drag, flick and swipe from the edges themselves. Off: a touch is a mouse pointer, for desktops such as Xfce.");
         texts[0] = field(list, "User", false);
         note(list, "Log in as this user. It has to exist in Linux first.");
+
+        heading(list, "Background");
+        texts[4] = field(list, "Sleep after (minutes)", false);
+        texts[4].setInputType(InputType.TYPE_CLASS_NUMBER);
+        note(list, "When Local Desktop is in the background this long, Linux goes to sleep: every program pauses where it is and carries on when you come back. Nothing closes. Playing sound, a download or a package update keeps it awake, and the time counts from when they stop. 0 never sleeps.");
 
         heading(list, "Linux updates");
         note(list, updateStatus());

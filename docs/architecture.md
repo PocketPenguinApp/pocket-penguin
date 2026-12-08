@@ -154,6 +154,20 @@ When the session ends, its copies on Android are cancelled, and the agent closes
 
 Known limits: icons don't cross yet, so every copy on Android uses the app's own icon, and only the default action crosses. A Linux notification that leaves the desktop's history without a `NotificationClosed` keeps its copy on Android.
 
+### Guest sleep in the background
+
+When the desktop has been out of view for the delay in the settings ("Sleep after (minutes)", 2 by default, 0 for never), with nothing keeping it busy, the app pauses the whole guest. Out of view means the app's window is hidden and no external display shows the desktop. Every program stops where it is, nothing closes, and everything carries on the moment the desktop is back in view. The wake-up happens in `resumed`, before anything is drawn, and takes a few milliseconds. The rules are in `src/core/sleep.rs` and the pausing is in `src/android/app/guest_sleep.rs`.
+
+What keeps the guest awake, with the delay counted from when the last of these ended:
+
+- **Sound.** The AAudio sink notes audible samples (above about −80 dBFS, so a paused player's silent stream doesn't count) and touches `files/audio-active` about once a second while they arrive. Sound in the last 30 seconds counts as playing.
+- **Network transfers.** The app's own traffic (`TrafficStats` for its uid, which includes the guest's) above 32 KiB/s is a download or upload in progress.
+- **Package updates.** pacman's lock, `/var/lib/pacman/db.lck`, exists.
+
+How the guest is paused: proot traces every guest process, so a `SIGSTOP` sent to one is undone at once, because proot resumes it. Stopping proot alone isn't enough either. Its seccomp filter lets most system calls through, so a busy program keeps running. So proot is stopped first, and then every guest thread gets a `SIGURG` (`tgkill`, per thread, since a process-directed signal reaches one thread only). A traced thread that receives a signal waits for its tracer, and with proot stopped it waits until the guest wakes. Waking is `SIGCONT` to proot, which then delivers the `SIGURG`s. They're ignored by default, and unlike `SIGSTOP` they don't make a shell report a stopped job. Measured on the test phone: the guest at rest uses about 20% of a core awake, and asleep both the guest and the app's own processes use none.
+
+Limits: while asleep, network connections can time out (an SSH session, Steam reconnects on wake), and Linux notifications arrive only once it wakes. A program with its own `SIGURG` handler sees one stray signal on wake.
+
 ### Guest updates
 
 The guest is Arch Linux ARM, which has no security-only channel and doesn't support partial upgrades, so every update is a full `pacman -Syu`. First setup runs one, and after that `/usr/local/bin/localdesktop-update` keeps the guest current:

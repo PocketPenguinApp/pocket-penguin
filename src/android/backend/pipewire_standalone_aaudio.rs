@@ -777,6 +777,11 @@ fn spawn_pipewire_pulse(
     spawn_logged(command, "pipewire-pulse")
 }
 
+/// The sink touches this about once a second while audible sound plays (see `guest_sleep`).
+pub fn audio_activity_file() -> PathBuf {
+    get_application_context().data_dir.join("audio-active")
+}
+
 fn spawn_aaudio_sink(binary: &Path, env: &PipewireAaudioEnv) -> Result<Child, String> {
     pw_info!("spawn", "exec {}", binary.display());
     let mut command = Command::new(binary);
@@ -790,6 +795,8 @@ fn spawn_aaudio_sink(binary: &Path, env: &PipewireAaudioEnv) -> Result<Child, St
         .arg("2")
         .arg("--buffer-ms")
         .arg("120")
+        .arg("--activity-file")
+        .arg(audio_activity_file())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

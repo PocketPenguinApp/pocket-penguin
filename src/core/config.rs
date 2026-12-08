@@ -82,6 +82,8 @@ pub struct LocalConfig {
     /// The Android keyboard types into the desktop, instead of Squeekboard.
     pub android_keyboard: bool,
     pub input: InputConfig,
+    /// "Sleep after (minutes)" from the settings, as typed: see `core::sleep::delay_from_setting`.
+    pub sleep_minutes: String,
 }
 
 impl Default for LocalConfig {
@@ -91,6 +93,7 @@ impl Default for LocalConfig {
             command: CommandConfig::default(),
             android_keyboard: true,
             input: InputConfig::default(),
+            sleep_minutes: (crate::core::sleep::DEFAULT_DELAY.as_secs() / 60).to_string(),
         }
     }
 }

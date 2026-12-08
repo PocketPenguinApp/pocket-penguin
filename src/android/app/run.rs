@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::build::{PolarBearApp, PolarBearBackend};
-use super::session_service;
+use super::{guest_sleep, session_service};
 use crate::android::{
     accessibility::{self, AppUserEvent},
     backend::{
@@ -22,6 +22,7 @@ use crate::android::{
     },
 };
 use crate::core::config;
+use crate::core::sleep::delay_from_setting;
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::utils::Transform;
 use winit::application::ApplicationHandler;
@@ -169,6 +170,8 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 );
             }
             PolarBearBackend::Wayland(ref mut backend) => {
+                // Before anything is drawn: a sleeping guest's clients wouldn't answer.
+                guest_sleep::shown();
                 if backend.graphic_renderer.is_none() {
                     match bind(event_loop) {
                         Ok(winit) => {
@@ -197,6 +200,10 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 start_frame_loop(backend, &self.frontend.proxy);
                 handle(CentralizedEvent::Redraw, backend, event_loop);
                 run_in_jvm(session_service::start, self.frontend.android_app.clone());
+                guest_sleep::start(
+                    self.frontend.android_app.clone(),
+                    delay_from_setting(Some(&get_application_context().local_config.sleep_minutes)),
+                );
                 start_session(self.frontend.android_app.clone());
             }
         }
@@ -343,6 +350,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
             external_display::set_in_use(false);
             run_in_jvm(external_display::stop, self.frontend.android_app.clone());
             window_hidden(backend);
+            guest_sleep::hidden();
         }
     }
 

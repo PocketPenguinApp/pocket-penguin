@@ -47,6 +47,8 @@ struct Sink {
     dropped_frames: AtomicU64,
     drive_enabled: AtomicBool,
     process_pending: AtomicBool,
+    /// Audible sound arrived since the activity thread last looked.
+    heard: AtomicBool,
     pipewire_buffer_frames: AtomicU32,
     /// The `pw_stream` this sink drives, or null before it is connected.
     stream: AtomicPtr<std::ffi::c_void>,
@@ -72,6 +74,7 @@ impl Sink {
             dropped_frames: AtomicU64::new(0),
             drive_enabled: AtomicBool::new(false),
             process_pending: AtomicBool::new(false),
+            heard: AtomicBool::new(false),
             pipewire_buffer_frames: AtomicU32::new(rate / 50),
             stream: AtomicPtr::new(std::ptr::null_mut()),
         }
@@ -147,6 +150,17 @@ struct Args {
     rate: u32,
     channels: u32,
     buffer_ms: u32,
+    /// Touched about once a second while audible sound plays (see [`audible`]), so the app can
+    /// tell whether something is playing: it keeps the guest awake in the background.
+    activity_file: Option<String>,
+}
+
+/// Quieter than this (about -80 dBFS) is silence: a paused player's stream, or dither.
+const AUDIBLE: f32 = 1e-4;
+
+/// Whether any sample in `samples` can be heard.
+fn audible(samples: &[f32]) -> bool {
+    samples.iter().any(|sample| sample.abs() > AUDIBLE)
 }
 
 enum Parsed {
@@ -156,7 +170,7 @@ enum Parsed {
 
 fn usage() {
     eprintln!(
-        "Usage: localdesktop-pipewire-aaudio-sink [--node-name NAME] [--rate HZ] [--channels N] [--buffer-ms MS]"
+        "Usage: localdesktop-pipewire-aaudio-sink [--node-name NAME] [--rate HZ] [--channels N] [--buffer-ms MS] [--activity-file PATH]"
     );
 }
 
@@ -166,6 +180,7 @@ fn parse_args(argv: &[String]) -> Result<Parsed, String> {
         rate: DEFAULT_RATE,
         channels: DEFAULT_CHANNELS,
         buffer_ms: DEFAULT_BUFFER_MS,
+        activity_file: None,
     };
 
     let mut i = 0;
@@ -188,6 +203,7 @@ fn parse_args(argv: &[String]) -> Result<Parsed, String> {
             "--rate" => args.rate = number()?,
             "--channels" => args.channels = number()?,
             "--buffer-ms" => args.buffer_ms = number()?,
+            "--activity-file" => args.activity_file = Some(raw.clone()),
             other => return Err(format!("unknown argument {other}")),
         }
         i += 2;
@@ -641,6 +657,9 @@ mod android {
                             frames * sink.channels,
                         )
                     };
+                    if audible(samples) {
+                        sink.heard.store(true, Ordering::Relaxed);
+                    }
                     sink.write(samples);
                 }
             }
@@ -752,6 +771,16 @@ mod android {
                 }
             };
 
+            if let Some(path) = args.activity_file.clone() {
+                // File writes stay off the audio path: this thread looks once a second.
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    if sink.heard.swap(false, Ordering::Relaxed) {
+                        let _ = std::fs::write(&path, b"");
+                    }
+                });
+            }
+
             let result = run_pipewire(sink, &args.node_name);
 
             sink.drive_enabled.store(false, Ordering::Release);
@@ -813,6 +842,20 @@ mod tests {
             Ok(Parsed::Run(args)) => args,
             _ => panic!("expected parsed args"),
         }
+    }
+
+    #[test]
+    fn audible_threshold() {
+        assert!(!audible(&[]));
+        assert!(!audible(&[0.0, 0.0, 0.00005, -0.00009]));
+        assert!(audible(&[0.0, -0.002]));
+        assert!(audible(&[0.5]));
+    }
+
+    #[test]
+    fn activity_file_parses() {
+        assert_eq!(args(&[]).activity_file, None);
+        assert_eq!(args(&["--activity-file", "/x/audio-active"]).activity_file.as_deref(), Some("/x/audio-active"));
     }
 
     #[test]

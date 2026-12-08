@@ -1,6 +1,7 @@
 pub mod core {
     pub mod config;
     pub mod restart;
+    pub mod sleep;
 }
 
 #[cfg(target_os = "android")]
@@ -13,6 +14,7 @@ pub mod android {
         pub mod build;
         pub mod controller_motion;
         pub mod controller_slots;
+        pub mod guest_sleep;
         pub mod run;
         pub mod session_service;
     }

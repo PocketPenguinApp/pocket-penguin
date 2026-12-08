@@ -50,7 +50,8 @@ Done:
 
 Open:
 - **Switching audio output** (earbud to earbud to speaker) hasn't been retested since the fix.
-- **Battery drain** hasn't been measured directly; CPU and GPU load are the evidence so far.
+- **Battery drain** hasn't been measured directly; CPU and GPU load are the evidence so far. Asleep
+  (section 4), the guest and the app use no CPU.
 - **Surviving an activity destroy.** The process exits with the activity, which ends the session;
   keeping it needs the compositor off `android_main`.
 - **Android can still kill guest processes:** the phantom process killer needs "Disable child
@@ -136,10 +137,25 @@ Open:
    - Our own gamescope falls behind Arch (3.16.29 vs 3.17.0 now): rebase the patches when Arch
      updates it.
    - `.pacnew` files (pacman.conf, passwd) are left for the user. Nothing reports them yet.
-4. **Sleep the guest while the app is in the background.** Pause the session when Android sends
-   the app to the background and resume it when the app is opened again, to save battery. This
-   conflicts with goal 1 (audio and video keep playing while hidden), so it needs a rule first:
-   for example, sleep only when nothing is playing sound, or after a timeout, or with a setting.
+4. **Sleep the guest while the app is in the background.** Done
+   ([architecture](docs/architecture.md#guest-sleep-in-the-background)). After 2 minutes out of
+   view (a setting; 0 = never), every guest program pauses where it is and carries on when the app
+   returns: nothing closes. Sound playing, a download or a package update keeps the guest awake,
+   and the delay counts from when they stop. Checked on the phone: asleep uses 0 CPU (guest and
+   app), waking takes a few ms, and the sound and download rules hold. Open: a desktop on an
+   external display that is unplugged while the app is hidden never sleeps (no "hidden" event).
+5. **Upstream changes** (added 2026-12-08): review what upstream has added since our last merge
+   and merge what fits. Upstream has its own clipboard sharing (text and images, #360), which
+   overlaps ours, plus pacman/AUR fixes (#357), pointer button recovery (#299) and a Firefox
+   shared-memory fix (#369).
+6. **Wide-gamut, 10-bit and HDR displays** (added 2026-12-08): make the most of phones whose
+   screens have 10-bit color, a DCI-P3 gamut, color profiles and HDR, from the Android surface
+   format and color space through the compositor to KWin's color management, and HDR video and
+   games where the guest can produce them.
+7. **Privacy pass before publishing** (added 2026-12-08): check the repo, its full history, the
+   APK and its assets for credentials, personal details and device or network identifiers.
+8. **F-Droid release** (added 2026-12-08): get the APK into F-Droid (own repo or the main index):
+   reproducible build from source, no proprietary blobs or the reasons they're allowed, metadata.
 
 ## Backlog (unordered)
 - **Green or grayscale video frames in Chromium/Brave.** Worked around with

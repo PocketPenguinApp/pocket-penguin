@@ -29,6 +29,7 @@ pub fn load(env: &mut JNIEnv, activity: &JObject) -> LocalConfig {
         put_string(env, &editor, "launch", &defaults.command.launch)?;
         put_boolean(env, &editor, "android_keyboard", defaults.android_keyboard)?;
         put_boolean(env, &editor, "native_touch", defaults.input.native_touch)?;
+        put_string(env, &editor, "sleep_minutes", &defaults.sleep_minutes)?;
         env.call_method(&editor, "apply", "()V", &[])?;
 
         let settings = preferences(env, activity, PREFERENCES)?;
@@ -49,6 +50,9 @@ pub fn load(env: &mut JNIEnv, activity: &JObject) -> LocalConfig {
             get_boolean(env, &settings, "android_keyboard", config.android_keyboard)?;
         config.input.native_touch =
             get_boolean(env, &settings, "native_touch", config.input.native_touch)?;
+        if let Some(sleep_minutes) = get_string(env, &settings, "sleep_minutes")? {
+            config.sleep_minutes = sleep_minutes;
+        }
         Ok(config)
     })();
     result.unwrap_or_else(|error| {
