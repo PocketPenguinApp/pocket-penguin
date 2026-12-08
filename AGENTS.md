@@ -1,5 +1,7 @@
 # Notes for coding agents
 
+This repository is **Pocket Penguin**, a community fork of Local Desktop (app ID `io.github.pocketpenguinapp`; Java classes and guest files keep upstream's `localdesktop` names on purpose). Versions, signing (`scripts/sign-apk`, key kept outside the repo) and releases: `docs/releasing.md`.
+
 Local Desktop is an Android app, written in Rust, that runs Arch Linux ARM in proot and shows its desktop through a Smithay Wayland compositor. The developer manual lives in `gh-pages/docs/developer/`.
 
 ## Layout

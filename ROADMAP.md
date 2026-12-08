@@ -32,8 +32,12 @@ One list of everything open, in order; the sections below hold the details.
    (dev-bbd79c6); Firefox's content-process segfault is fixed by #369 (a page renders, no
    shared-memory errors). Game Mode clicks (3.4) moved to item 8 (seen once; #299 may have
    fixed it).
-2. **Privacy pass** (4.7), then push `main` to the fork.
-3. **Release as Pocket Penguin: GitHub Releases, IzzyOnDroid, then F-Droid** (4.8).
+2. **Privacy pass** (4.7), then push `main` to the fork. Done 2026-12-08: author name `mcjennings`
+   with the no-reply address; two personal lines scrubbed from history; pushed.
+3. **Release as Pocket Penguin: GitHub Releases, IzzyOnDroid, then F-Droid** (4.8). In progress:
+   identity, signing, 0.1.0 builds and store text done; the test phone runs Pocket Penguin with
+   its moved Linux install. Left: notification access on the phone, hands-on check,
+   screenshots, publish v0.1.0, then IzzyOnDroid. How-to: [docs/releasing.md](docs/releasing.md).
 4. **Wide-gamut, 10-bit and HDR displays** (4.6).
 5. **Desktop terminal and SSH shortcuts** (4.2).
 6. **Android keyboard text beyond ASCII** (2.0).
@@ -195,12 +199,19 @@ Open:
      are signed with `scripts/sign-apk`. Release build checked: every Java class and method the
      Rust side calls by name survives shrinking. Store text in `fastlane/metadata/android/en-US/`
      (credits upstream and this fork).
-   - Next: test the release build on the phone, then move the existing Linux install into the new
-     app (copy on the phone, relink proot's absolute link2symlink paths, as in the notes) and
-     re-grant its Android permissions. Store screenshots (the owner takes them; nothing on the
-     phone may capture its screen). Publish v0.1.0 on GitHub Releases, then ask IzzyOnDroid.
-     A release workflow on GitHub Actions can come later; it needs the key as a repo secret.
-   - Channels, in order: signed GitHub Releases (works with Obtainium) → IzzyOnDroid (fastlane
+   - Done on the test phone: the release APK installs and starts; the Linux install moved from
+     `io.github.localdesktop` (558,371 entries on both sides, 4,348 symlinks repointed, none
+     left or broken). The steps are now one tool, `scripts/device/ld-move-install`; only its
+     relink logic has been tested on its own so far, not a full run; dbus reinstalled; settings copied.
+     The old app stays installed until the owner removes it.
+   - Next: notification access for the new app, a hands-on check, store screenshots (the owner
+     takes them; nothing may capture the phone's screen), publish v0.1.0 on GitHub Releases, ask
+     IzzyOnDroid. A release workflow on GitHub Actions can come later; it needs the key as a
+     repo secret.
+   - Brave Origin Nightly updated to 1.103.7 on the test phone (AUR package built on the PC, as
+     before). The "--no-sandbox" warning bar is hidden by a Chromium policy shipped in the guest
+     files (README, "Guest files shipped in the APK").
+   - Channels, in order: signed GitHub Releases (where IzzyOnDroid takes the APK) → IzzyOnDroid (fastlane
      store text and screenshots in the repo, crediting both upstream and this fork) → F-Droid's
      main catalogue, once its own servers can build every bundled binary from source (proot,
      PipeWire libraries, the AAudio sink, classes.dex, Turnip, gamescope, FEX libraries). Steam

@@ -5,7 +5,8 @@
 #   scripts/sign-apk IN.apk OUT.apk
 #
 # The key never enters the repo. It is read from $PP_SIGNING_DIR (default ~/.pocketpenguin-signing),
-# which holds release.jks (alias pocketpenguin). The password comes from, in order:
+# which holds release.jks (key alias $PP_KEY_ALIAS, default pocketpenguin). The password comes
+# from, in order:
 #   $PP_PASS_CMD   a command that prints it, e.g. a password manager's CLI
 #   $dir/password  a file (discouraged: keep the password apart from the key)
 #   a prompt
@@ -14,6 +15,7 @@ set -eu
 in=$1 out=$2
 dir=${PP_SIGNING_DIR:-$HOME/.pocketpenguin-signing}
 image=${PP_SIGN_IMAGE:-alvrme/alpine-android:android-30-jdk17}
+alias=${PP_KEY_ALIAS:-pocketpenguin}
 [ -r "$dir/release.jks" ] || { echo "No key in $dir" >&2; exit 1; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -39,11 +41,11 @@ cp "$dir/release.jks" "$work/k/"
     printf "%s\n" "$pw" > "$work/k/password"
   fi )
 [ -s "$work/k/password" ] || { echo "No password" >&2; exit 1; }
-docker run --rm -v "$work:/w:z" "$image" sh -c '
+docker run --rm -e ALIAS="$alias" -v "$work:/w:z" "$image" sh -c '
   set -e
   bt=$(ls -d /opt/sdk/build-tools/* "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)
   "$bt/zipalign" -c -p 4 /w/in.apk >/dev/null 2>&1 || { "$bt/zipalign" -f -p 4 /w/in.apk /w/al.apk && mv /w/al.apk /w/in.apk; }
-  "$bt/apksigner" sign --ks /w/k/release.jks --ks-key-alias pocketpenguin \
+  "$bt/apksigner" sign --ks /w/k/release.jks --ks-key-alias "$ALIAS" \
     --ks-pass file:/w/k/password --out /w/out.apk /w/in.apk
   "$bt/apksigner" verify --print-certs /w/out.apk | grep -E "Signer #1 certificate (DN|SHA-256)"
   chmod 644 /w/out.apk'

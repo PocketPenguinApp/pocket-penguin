@@ -8,5 +8,14 @@ guest-overlay:
 build: install-xbuild guest-overlay
 	x build --release --platform android --arch arm64 --format apk
 
-build-docker: guest-overlay
+# A debug signing key kept between builds (gitignored), so a rebuilt debug APK installs over the
+# last one without uninstalling (which would delete the app's Linux install). Created on first use.
+.signing/debug.keystore:
+	mkdir -p .signing
+	docker run --rm --user "$$(id -u):$$(id -g)" -v "$(CURDIR)/.signing:/s:z" alvrme/alpine-android:android-30-jdk17 \
+		sh -c 'keytool -genkeypair -keystore /s/debug.keystore -storepass android -keypass android \
+			-alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 \
+			-validity 10000 && chmod 644 /s/debug.keystore'
+
+build-docker: guest-overlay .signing/debug.keystore
 	DOCKER_BUILDKIT=1 docker build --target artifact --output type=local,dest=./target .

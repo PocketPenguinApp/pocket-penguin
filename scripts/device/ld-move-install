@@ -1,0 +1,93 @@
+#!/bin/sh
+# Moves (copies) the Linux system and settings from one installed app package to another, on the
+# phone: for example from upstream Local Desktop to Pocket Penguin, or between two app IDs.
+#
+#   scripts/device/ld-move-install FROM_PACKAGE TO_PACKAGE
+#
+# Both apps must be debuggable builds (run-as) and stopped. The source is left as it was. The
+# target's own files/arch, if any, is kept as files/arch.before-move. Steps, all on the phone
+# (streaming through the PC is slow and dies if USB drops):
+#   1. copy GNU tar and its libraries from the source guest into the target (Android's toybox tar
+#      can't extract into read-only directories, and a half-set-up target guest may lack tar);
+#   2. tar the source files/arch into the target, detached from adb;
+#   3. recreate the two items another app can't read (dbus-daemon-launch-helper is ---x--x---:
+#      reinstall dbus afterwards; /run/systemd/dissect-root is d---------);
+#   4. repoint symlinks whose absolute targets name the source package (proot's link2symlink
+#      stores absolute host paths);
+#   5. copy the settings (shared_prefs/defaults.xml, notification_access.xml).
+# Then start the target app, reinstall dbus (pacman -U from /var/cache/pacman/pkg), and grant the
+# target its Android permissions (notification access in particular: the copied settings say the
+# question was answered, so the app won't ask).
+set -eu
+A=${1:?FROM_PACKAGE}
+B=${2:?TO_PACKAGE}
+TMP=/data/local/tmp
+for p in "$A" "$B"; do
+    adb shell pm path "$p" >/dev/null 2>&1 || { echo "$p is not installed" >&2; exit 1; }
+    adb shell am force-stop "$p"
+done
+adb shell "run-as $A test -d files/arch" || { echo "$A has no files/arch" >&2; exit 1; }
+
+echo "== 1. GNU tar into $B"
+adb shell "run-as $A sh -c 'cd files/arch/usr && tar -chf - bin/tar lib/libacl.so.1 lib/libc.so.6' |
+    run-as $B sh -c 'rm -rf files/tartools && mkdir -p files/tartools && tar -xf - -C files/tartools &&
+        cd files && { [ ! -d arch ] || mv arch arch.before-move; }'"
+adb shell "run-as $A cat files/ld-linux-aarch64.so.1 | run-as $B sh -c 'cat > files/ld-linux-aarch64.so.1 && chmod 700 files/ld-linux-aarch64.so.1'"
+
+echo "== 2. copy files/arch (detached; tens of GB take minutes)"
+cat > "${TMPDIR:-/tmp}/ld-move-copy.sh" <<EOF
+#!/system/bin/sh
+echo "start \$(date)"
+run-as $A sh -c 'F=\$PWD/files; \$F/ld-linux-aarch64.so.1 --library-path \$F/arch/usr/lib \$F/arch/usr/bin/tar -C \$F --exclude="arch/tmp/*" -cf - arch 2>\$PWD/cache/move-create.err; echo \$? >\$PWD/cache/move-create.rc' |
+    run-as $B sh -c 'F=\$PWD/files; \$F/ld-linux-aarch64.so.1 --library-path \$F/tartools/lib \$F/tartools/bin/tar -C \$F -xpf - 2>\$PWD/cache/move-extract.err; echo \$? >\$PWD/cache/move-extract.rc'
+echo "done \$(date)"
+EOF
+adb push "${TMPDIR:-/tmp}/ld-move-copy.sh" $TMP/ld-move-copy.sh >/dev/null
+adb shell "rm -f $TMP/ld-move-copy.log; setsid nohup sh $TMP/ld-move-copy.sh > $TMP/ld-move-copy.log 2>&1 < /dev/null &"
+until adb shell cat $TMP/ld-move-copy.log 2>/dev/null | grep -q '^done'; do
+    sleep 15
+    adb shell "run-as $B du -sh files/arch 2>/dev/null" | sed 's/^/   copied so far: /'
+done
+echo "   source tar: exit $(adb shell run-as $A cat cache/move-create.rc) (2 is expected: the two unreadable items)"
+adb shell run-as $A cat cache/move-create.err | grep -v -e dbus-daemon-launch-helper -e dissect-root -e 'Exiting with failure' || true
+rc=$(adb shell run-as $B cat cache/move-extract.rc)
+echo "   target tar: exit $rc"
+[ "$rc" = 0 ] || { adb shell run-as $B cat cache/move-extract.err; exit 1; }
+
+echo "== 3. the two unreadable items"
+adb shell "run-as $B sh -c 'cd files/arch && mkdir -p run/systemd/dissect-root && chmod 000 run/systemd/dissect-root'"
+
+echo "== 4. relink absolute symlinks that name $A"
+cat > "${TMPDIR:-/tmp}/ld-move-relink.sh" <<EOF
+#!/system/bin/sh
+run-as $B sh -c '
+F=\$PWD/files; C=\$PWD/cache
+FIND="\$F/ld-linux-aarch64.so.1 --library-path \$F/arch/usr/lib \$F/arch/usr/bin/find"
+OLD1=/data/data/$A/ OLD2=/data/user/0/$A/ NEW=/data/data/$B/
+\$FIND \$F/arch -xdev -type l \\( -lname "\$OLD1*" -o -lname "\$OLD2*" \\) > \$C/relink.list 2>/dev/null
+n=0; bad=0
+while IFS= read -r p; do
+  t=\$(readlink "\$p"); nt=\$NEW\${t#\$OLD1}; [ "\$nt" = "\$NEW\$t" ] && nt=\$NEW\${t#\$OLD2}
+  d=\${p%/*}; w=0
+  [ -w "\$d" ] || { chmod u+w "\$d" && w=1; }
+  ln -sfn "\$nt" "\$p" && n=\$((n+1)) || bad=\$((bad+1))
+  [ \$w = 1 ] && chmod u-w "\$d"
+done < \$C/relink.list
+left=\$(\$FIND \$F/arch -xdev -type l \\( -lname "\$OLD1*" -o -lname "\$OLD2*" \\) 2>/dev/null | wc -l)
+echo "relinked \$n failed \$bad left \$left"
+'
+echo "relink done"
+EOF
+adb push "${TMPDIR:-/tmp}/ld-move-relink.sh" $TMP/ld-move-relink.sh >/dev/null
+adb shell "rm -f $TMP/ld-move-relink.log; setsid nohup sh $TMP/ld-move-relink.sh > $TMP/ld-move-relink.log 2>&1 < /dev/null &"
+until adb shell cat $TMP/ld-move-relink.log 2>/dev/null | grep -q 'relink done'; do sleep 10; done
+adb shell cat $TMP/ld-move-relink.log | grep relinked
+
+echo "== 5. settings"
+for f in defaults.xml notification_access.xml; do
+    adb shell "run-as $A test -f shared_prefs/$f" || continue
+    adb shell "run-as $A cat shared_prefs/$f | run-as $B sh -c 'mkdir -p shared_prefs && cat > shared_prefs/$f && chmod 660 shared_prefs/$f'"
+done
+adb shell rm -f $TMP/ld-move-copy.sh $TMP/ld-move-relink.sh
+echo "Done. Next: start $B, reinstall dbus from the guest's pacman cache, grant $B's Android permissions."
+echo "$A is untouched; uninstalling it deletes its copy."
