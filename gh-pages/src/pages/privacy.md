@@ -7,7 +7,7 @@ slug: /privacy
 
 # Privacy Policy
 
-_Last updated: October 25, 2026_
+_Last updated: December 5, 2026_
 
 Thank you for using **Local Desktop** ("we", "our", "us"). This privacy policy explains how we handle information related to:
 
@@ -44,7 +44,6 @@ The Local Desktop website uses the following third-party services:
 
 - **Google Analytics** to understand general website usage, such as page views and traffic patterns
 - **Microsoft Clarity** to understand how visitors interact with pages, such as clicks, scrolling, and navigation behavior
-- **Google AdSense** code and account verification tags to connect the site to AdSense and, if approved, support ad serving
 
 These services may collect information such as IP address, browser type, device information, referrer information, and on-site interaction data. They may also use cookies or similar technologies, subject to their own policies and your browser settings.
 
@@ -58,7 +57,6 @@ We use app and website information to:
 - diagnose crashes and fix bugs
 - understand how people use the website
 - improve documentation, content, and user experience
-- connect the site to AdSense and comply with AdSense requirements
 
 We do **not sell your personal data**.
 
@@ -122,4 +120,3 @@ We may update this policy from time to time. Changes will be posted at:
 - [https://localdesktop.github.io/privacy](https://localdesktop.github.io/privacy)
 
 We encourage you to review this page periodically for updates.
----

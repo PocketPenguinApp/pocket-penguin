@@ -29,6 +29,12 @@ descriptor that isn't a file gets the real `fstat`, instead of a `stat` of its `
 (`socket:[N]`), which fails. Node checks its standard streams with `fstat`, and a child process
 gets sockets for them, so every Node or Electron child process aborted at startup.
 
+And in `src/extension/fake_id0/helper_functions.c` and `unlink.c`: the meta file for a path
+with a trailing slash (`dir/`) goes next to the directory, not inside it as
+`.proot-meta-file..meta`, and `rmdir` removes the meta files left in a directory that holds
+nothing else. The app runs PRoot with `-H`, which hides meta files from directory listings
+(or `makepkg` packs them and fails), so a program that empties a directory can't see them.
+
 See https://github.com/green-green-avk/proot for more info.
 
 ## Performance patches (2026-10-23)

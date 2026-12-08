@@ -13,7 +13,7 @@ use crate::android::{
         },
         webview::ErrorVariant,
     },
-    external_display,
+    clipboard, external_display,
     proot::launch::launch,
     utils::{
         application_context::get_application_context,
@@ -204,6 +204,7 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                     self.frontend.android_app.clone(),
                     delay_from_setting(Some(&get_application_context().local_config.sleep_minutes)),
                 );
+                clipboard::start(self.frontend.android_app.clone());
                 start_session(self.frontend.android_app.clone());
             }
         }
