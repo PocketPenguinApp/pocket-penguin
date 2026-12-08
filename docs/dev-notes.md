@@ -1603,3 +1603,5 @@ Open bits: tapping the update notification on Android only opens the app; gamesc
 - APK (dev-bbd79c6): no home paths, serial, model or personal names in any file, guest-overlay.tar or the Turnip blob; seed files are generic configs.
 - Removed now: a YouTube test-video link from the notes.
 - In PUBLIC history only: one dev-notes line in f5bfcc6 (a note about the network setup, since removed from the tree), plus the YouTube link. Removing them from history = rewrite + force-push of fork/main: user's call.
+- ~11:40: user chose: author name "mcjennings" (not the real name) and scrub both items from history. Done with filter-branch over origin/main..main only (118 commits; upstream hashes untouched): names → mcjennings (repo user.name set), dev-notes lines rewritten. Final tree identical except that notes line. Backup: ~/localdesktop-bench/main-before-scrub-20261208.bundle (old history, never push). Force-pushed: fork/main 6d61ab7 → 58efa39. GitHub may still serve the old commits by hash for a while.
+- Queue item 2 DONE. Next: item 3, F-Droid.
