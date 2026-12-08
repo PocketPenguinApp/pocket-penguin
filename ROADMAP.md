@@ -30,8 +30,8 @@ One list of everything open, in order; the sections below hold the details.
 
 1. **Finish the cleanup** after the upstream merge. Done 2026-12-08: the phone runs `main`
    (dev-bbd79c6); Firefox's content-process segfault is fixed by #369 (a page renders, no
-   shared-memory errors). Left: Game Mode clicks (3.4) were seen once, and #299 may have fixed
-   them; watch for it in the next game session.
+   shared-memory errors). Game Mode clicks (3.4) moved to item 8 (seen once; #299 may have
+   fixed it).
 2. **Privacy pass** (4.7), then push `main` to the fork.
 3. **F-Droid release** (4.8).
 4. **Wide-gamut, 10-bit and HDR displays** (4.6).
@@ -40,7 +40,8 @@ One list of everything open, in order; the sections below hold the details.
 7. **Shade jank under the frame loop** (2.1).
 8. **Steam and games** (3): x86 games default to our FEX tool and the Golf With Your Friends
    crash (3.3), Proton ARM64 and Windows games (3.5), controllers (Sony as DualShock 4/DualSense,
-   rumble, gyro as mouse, on-screen gamepad) (3.1), the smaller items (3.6).
+   rumble, gyro as mouse, on-screen gamepad) (3.1), the smaller items (3.6); watch for the
+   Game Mode clicks bug (3.4).
 9. **App lifecycle follow-ups** (1): retest audio output switching, measure battery drain,
    survive an activity destroy, the phantom process killer and wake lock.
 10. **Update follow-ups** (4.3): the update notification on Android, gamescope 3.17 rebase,
@@ -48,8 +49,6 @@ One list of everything open, in order; the sections below hold the details.
 11. **Sleep and clipboard follow-ups** (4.4, 4.1): sleep after an external display is unplugged
     while hidden; an Android copy while the desktop is in front; files on the clipboard.
 12. **Multiple displays** (2.2).
-13. **Backlog** (below): green video frames in Chromium, zero-copy options 2 and 3, Droid Deck
-    shims, the guest overlay deleting dropped files, dropping zink-kopper-shim.
 
 ## Details by area (the order above wins)
 
@@ -185,7 +184,7 @@ Open:
 8. **F-Droid release** (added 2026-12-08): get the APK into F-Droid (own repo or the main index):
    reproducible build from source, no proprietary blobs or the reasons they're allowed, metadata.
 
-## Backlog (unordered)
+## Backlog (parked: not in the queue, 2026-12-08)
 - **Green or grayscale video frames in Chromium/Brave.** Worked around with
   `--disable-gpu-memory-buffer-video-frames`; the root cause is open. The notes give two tests:
   memory pressure, and a Chromium trace.
