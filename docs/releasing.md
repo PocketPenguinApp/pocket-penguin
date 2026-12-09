@@ -66,7 +66,9 @@ update can ever be published under this app ID again.**
 ## Release checklist
 
 1. Raise `version_name` and `version_code` in `manifest.yaml`; write the changelog file.
-2. `make build-docker BUILD_ID=pp-<version>`; sign both APKs.
+2. `make build-docker BUILD_ID=pp-<version>`; sign both APKs. Run `scripts/check-page-size` on the
+   release APK: a library aligned to less than 16 KB makes Android show a compatibility dialog at
+   every launch (0.1.0 had one: proot's loader).
 3. Install the **release** APK on a device and check it starts (setup page, proot, session). Then
    put the debug APK back if you need the device tools (same key and version: `adb install -r`).
 4. Commit, tag `pp-v<version>` (e.g. `pp-v0.1.0`), push the tag. Not `v<version>`: upstream's

@@ -1,0 +1,20 @@
+#!/bin/sh
+# Checks that every native library in an APK is aligned for 16 KB memory pages. Android 15+
+# warns about (and 16 KB-page devices may refuse) libraries whose LOAD segments are aligned to
+# less, showing a "page size" compatibility dialog at every launch.
+#   scripts/check-page-size APK
+# Needs docker (for readelf). Exits 1 if any library is under 16 KB.
+set -eu
+apk=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+(cd "$work" && unzip -q "$apk" 'lib/*')
+docker run --rm -v "$work:/w:z" alpine sh -c '
+  apk add -q binutils >/dev/null
+  bad=0
+  for f in /w/lib/*/*.so; do
+    for align in $(readelf -lW "$f" | awk "/LOAD/{print \$NF}"); do
+      if [ $((align)) -lt 16384 ]; then echo "4 KB-aligned: ${f#/w/} ($align)"; bad=1; fi
+    done
+  done
+  [ $bad = 0 ] && echo "All native libraries are 16 KB-aligned."
+  exit $bad'
