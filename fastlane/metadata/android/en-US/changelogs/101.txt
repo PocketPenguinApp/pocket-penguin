@@ -1,0 +1,1 @@
+Colors: on wide-color screens the desktop is now shown in Display P3 with 10-bit color end to end. On HDR screens (Android 14+), HDR videos and games in Linux are shown in HDR, and the screen only brightens while HDR content is on it. Fixes the compatibility dialog at launch on Android versions that require 16 KB-aligned libraries.

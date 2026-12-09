@@ -14,8 +14,8 @@ android:
     package: io.github.pocketpenguinapp
     # Pocket Penguin's own version (upstream's Cargo.toml version only moves with upstream).
     # version_code = major*10000 + minor*100 + patch; raise both for every release.
-    version_name: "0.1.0"
-    version_code: 100
+    version_name: "0.1.1"
+    version_code: 101
     sdk:
       min_sdk_version: 24
       target_sdk_version: 36
