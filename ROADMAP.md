@@ -184,7 +184,21 @@ Open:
 6. **Wide-gamut, 10-bit and HDR displays** (added 2026-12-08): make the most of phones whose
    screens have 10-bit color, a DCI-P3 gamut, color profiles and HDR, from the Android surface
    format and color space through the compositor to KWin's color management, and HDR video and
-   games where the guest can produce them.
+   games where the guest can produce them. Every capability is read from the device at run
+   time; HDR must scale to the brightest screens (no fixed nits).
+   - Done (working on the test phone, not yet committed): the compositor speaks
+     wp_color_management_v1, so nested KWin renders in Display P3 on wide-color screens and tags
+     its frames; the window's buffers carry that dataspace; 10-bit window (Adreno labels 10-bit
+     configs "slow") and 10-bit guest buffers on the zero-copy path. Off switch:
+     `files/no-wide-color`. Unit-tested color math in `src/core/color.rs`.
+   - Done 2026-12-09: verified on the phone (SurfaceFlinger composes the P3 layer in hardware,
+     10-bit costs nothing measurable, WebKit P3 test passed by eye). HDR output: on screens that
+     report HDR headroom (Android 14+), KWin renders HDR clients up to 203 × the headroom; the app
+     draws to float buffers on a layer of its own, SDR frames as linear P3, frames with HDR
+     content as BT.2020 PQ with the HDR/SDR ratio they need, so the screen brightens only while
+     HDR is shown. Passed by eye with `tools/android/hdr-bars.c`. Off switch: `files/no-hdr`.
+     Design, checks and tradeoffs: `docs/color.md`.
+   - Later: a live HDR/SDR ratio listener; P3 colors for the gamepad overlay outside HDR mode.
 7. **Privacy pass before publishing** (added 2026-12-08): check the repo, its full history, the
    APK and its assets for credentials, personal details and device or network identifiers.
 8. **Release as Pocket Penguin** (added 2026-12-08). The fork has its own identity, so it can be

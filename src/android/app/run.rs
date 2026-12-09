@@ -56,6 +56,22 @@ fn configure_output(backend: &mut WaylandBackend) {
     let guest_scale_factor = config::desktop_scale(density_scale, size.0, size.1);
     backend.guest_scale_factor = guest_scale_factor;
     backend.refresh_millihz = refresh_millihz;
+    // What the screen offers for HDR (docs/color.md).
+    if winit.external_surface().is_none() {
+        backend.display_hdr = ndk::hdr_capabilities(&backend.android_app);
+        match backend.display_hdr {
+            Some(caps) => log::info!(
+                "Display HDR: types {:#b}, peak {:.0} cd/m², min {:.4} cd/m², HDR/SDR ratio now {:?}, highest {:?}, headroom {:?}",
+                caps.hdr_types,
+                caps.max_luminance,
+                caps.min_luminance,
+                caps.hdr_sdr_ratio,
+                caps.highest_hdr_sdr_ratio,
+                caps.headroom()
+            ),
+            None => log::info!("Display HDR: Android didn't say"),
+        }
+    }
     backend.compositor.state.size = size.into();
 
     let output = backend
@@ -173,9 +189,10 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                 // Before anything is drawn: a sleeping guest's clients wouldn't answer.
                 guest_sleep::shown();
                 if backend.graphic_renderer.is_none() {
-                    match bind(event_loop) {
+                    match bind(event_loop, hdr_wanted(backend)) {
                         Ok(winit) => {
                             backend.graphic_renderer = Some(winit);
+                            backend.hdr_pass.forget();
                             window_shown(backend);
                         }
                         Err(error) => {
@@ -359,4 +376,21 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
         // Kill the standalone-client PipeWire/AAudio backend if it was started.
         pipewire_standalone_aaudio::shutdown();
     }
+}
+
+/// Whether to ask for a float (HDR) window: the screen reports HDR headroom, Android can be
+/// asked for it (14+, `HdrSwapchain`), and neither `files/no-hdr` nor `files/no-wide-color`
+/// turns it off.
+fn hdr_wanted(backend: &WaylandBackend) -> bool {
+    let data_dir = crate::android::utils::application_context::get_application_context().data_dir;
+    let switched_off = data_dir.join("no-hdr").exists() || data_dir.join("no-wide-color").exists();
+    let sdk = backend.android_app.config().sdk_version();
+    let headroom = backend.display_hdr.and_then(|caps| caps.headroom());
+    let wanted = !switched_off && sdk >= 34 && headroom.is_some() && crate::android::hdr_swapchain::available();
+    log::info!(
+        "HDR: {} (headroom {headroom:?}, Android API {sdk}{})",
+        if wanted { "on" } else { "off" },
+        if switched_off { ", switched off by a file" } else { "" }
+    );
+    wanted
 }

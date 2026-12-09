@@ -278,8 +278,10 @@ pub struct GlesRenderer {
     // caches
     buffers: Vec<GlesBuffer>,
     dmabuf_cache: std::collections::HashMap<WeakDmabuf, GlesTexture>,
-    /// Local Desktop: whether `import_dmabuf_shared` may be tried; cleared after a failure.
+    /// Local Desktop: whether `import_dmabuf_shared` may be tried; cleared after an 8-bit failure.
     shared_dmabuf_import: bool,
+    /// Local Desktop: other formats whose zero-copy import failed; they use copies from then on.
+    shared_dmabuf_failed: Vec<crate::backend::allocator::Fourcc>,
     vbos: [ffi::types::GLuint; 2],
     vertices: Vec<f32>,
     non_opaque_damage: Vec<Rectangle<i32, Physical>>,
@@ -622,6 +624,7 @@ impl GlesRenderer {
             buffers: Vec::new(),
             dmabuf_cache: std::collections::HashMap::new(),
             shared_dmabuf_import,
+            shared_dmabuf_failed: Vec::new(),
             vertices: Vec::with_capacity(6 * 16),
             non_opaque_damage: Vec::with_capacity(16),
             opaque_damage: Vec::with_capacity(16),
@@ -1295,7 +1298,8 @@ const ADRENO_METADATA_AREA: usize = 8192;
 /// carrying it. The layout was read off the driver's own exports (Adreno 740, driver 0676.77,
 /// Android 16; tools/android/vkimgtrailer.c): the block is the last 5300 bytes, all other words
 /// are zero, and only the creator's pid changes between exports. `code` is the driver's format
-/// number (0x57 B8G8R8A8, 0x1c R8G8B8A8).
+/// number (0x57 B8G8R8A8, 0x1c R8G8B8A8, 0x18 R10G10B10A2, 0x0a R16G16B16A16 float) and `bpp`
+/// its bytes per pixel; for each of them the block differs only in those two.
 fn write_adreno_metadata(
     fd: std::os::unix::io::RawFd,
     size: usize,
@@ -1303,6 +1307,7 @@ fn write_adreno_metadata(
     width: u32,
     height: u32,
     code: u32,
+    bpp: u32,
 ) -> bool {
     const BLOCK: u32 = 5300;
     let data = (size - ADRENO_METADATA_AREA) as u32;
@@ -1336,10 +1341,10 @@ fn write_adreno_metadata(
         (2960, data),
         (2968, stride),
         (2972, data),
-        (2980, 4),
+        (2980, bpp),
         (2984, width),
         (2988, height),
-        (2992, stride / 4),
+        (2992, stride / bpp),
         (2996, height),
         (8152, 0x5143),
         (8156, 6),
@@ -1542,11 +1547,17 @@ impl GlesRenderer {
             }
         }
         let format = buffer.format();
-        let code = match format.code {
-            Fourcc::Argb8888 | Fourcc::Xrgb8888 => 0x57,
-            Fourcc::Abgr8888 | Fourcc::Xbgr8888 => 0x1c,
+        // The driver's format number, the texture's GL format and the bytes per pixel.
+        let (code, internal_format, bpp) = match format.code {
+            Fourcc::Argb8888 | Fourcc::Xrgb8888 => (0x57, ffi::RGBA8, 4),
+            Fourcc::Abgr8888 | Fourcc::Xbgr8888 => (0x1c, ffi::RGBA8, 4),
+            Fourcc::Abgr2101010 | Fourcc::Xbgr2101010 => (0x18, ffi::RGB10_A2, 4),
+            Fourcc::Abgr16161616f | Fourcc::Xbgr16161616f => (0x0a, ffi::RGBA16F, 8),
             _ => return Ok(None),
         };
+        if self.shared_dmabuf_failed.contains(&format.code) {
+            return Ok(None);
+        }
         if buffer.num_planes() != 1
             || !matches!(format.modifier, Modifier::Linear | Modifier::Invalid)
             || buffer.offsets().next() != Some(0)
@@ -1560,16 +1571,25 @@ impl GlesRenderer {
         let (width, height) = (size.w as u32, size.h as u32);
         let raw = fd.as_raw_fd();
         let fd_size = unsafe { libc::lseek(raw, 0, libc::SEEK_END) };
-        if stride % 4 != 0
-            || stride < width * 4
+        if stride % bpp != 0
+            || stride < width * bpp
             || fd_size < 0
             || (fd_size as usize) < stride as usize * height as usize + ADRENO_METADATA_AREA
             || fd_size as usize % 4096 != 0
         {
+            static SEEN: std::sync::Mutex<Vec<Fourcc>> = std::sync::Mutex::new(Vec::new());
+            let mut seen = SEEN.lock().unwrap();
+            if !seen.contains(&format.code) {
+                seen.push(format.code);
+                info!(
+                    "dmabufs: {:?} {}x{} stride {} size {} doesn't fit zero-copy (needs the {}-byte metadata area); copying",
+                    format.code, width, height, stride, fd_size, ADRENO_METADATA_AREA
+                );
+            }
             return Ok(None);
         }
         let fd_size = fd_size as usize;
-        if !write_adreno_metadata(raw, fd_size, stride, width, height, code) {
+        if !write_adreno_metadata(raw, fd_size, stride, width, height, code, bpp) {
             return Ok(None);
         }
 
@@ -1596,7 +1616,7 @@ impl GlesRenderer {
             self.gl.TexStorageMem2DEXT(
                 ffi::TEXTURE_2D,
                 1,
-                ffi::RGBA8,
+                internal_format,
                 width as i32,
                 height as i32,
                 memory_object,
@@ -1612,7 +1632,7 @@ impl GlesRenderer {
         };
         if error != ffi::NO_ERROR {
             // The driver's metadata format differs from what `write_adreno_metadata` knows (a
-            // driver update?): keep every buffer on the copy path from now on.
+            // driver update?): keep this format (every format, for 8-bit) on the copy path from now on.
             warn!(
                 "dmabufs: zero-copy import failed (GL error {:#x}, {:?} {}x{} stride {} size {}); using copies",
                 error, format.code, width, height, stride, fd_size
@@ -1621,13 +1641,17 @@ impl GlesRenderer {
                 self.gl.DeleteTextures(1, &tex);
                 self.gl.DeleteMemoryObjectsEXT(1, &memory_object);
             }
-            self.shared_dmabuf_import = false;
+            if internal_format == ffi::RGBA8 {
+                self.shared_dmabuf_import = false;
+            } else {
+                self.shared_dmabuf_failed.push(format.code);
+            }
             return Ok(None);
         }
         let texture = GlesTexture(Arc::new(GlesTextureInternal {
             texture: tex,
             sync: RwLock::default(),
-            format: Some(ffi::RGBA8),
+            format: Some(internal_format),
             has_alpha: has_alpha(format.code),
             is_external: false,
             y_inverted: buffer.y_inverted(),
@@ -1638,6 +1662,15 @@ impl GlesRenderer {
         }));
         self.dmabuf_cache.insert(buffer.weak(), texture.clone());
         probe_dmabuf(buffer);
+        {
+            // Once per format: shows which formats clients actually send (e.g. KWin's 10-bit).
+            static SEEN: std::sync::Mutex<Vec<Fourcc>> = std::sync::Mutex::new(Vec::new());
+            let mut seen = SEEN.lock().unwrap();
+            if !seen.contains(&format.code) {
+                seen.push(format.code);
+                info!("dmabufs: zero-copy import of {:?} buffers", format.code);
+            }
+        }
         Ok(Some(texture))
     }
 

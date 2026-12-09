@@ -759,6 +759,11 @@ pub fn dispatch_clients(backend: &mut WaylandBackend) {
     if let Err(error) = compositor.display.dispatch_clients(&mut compositor.state) {
         log::error!("Failed to dispatch Wayland clients: {error}");
     }
+    if compositor.state.color_management_state.send_pending_information() {
+        if let Err(error) = compositor.display.flush_clients() {
+            log::warn!("Failed to flush Wayland clients: {error}");
+        }
+    }
     if let Some(watcher) = &backend.watcher {
         watcher.rearm();
     }
@@ -781,6 +786,7 @@ pub fn dispatch_clients(backend: &mut WaylandBackend) {
 /// pacing from here on.
 pub fn window_hidden(backend: &mut WaylandBackend) {
     backend.graphic_renderer = None;
+    backend.hdr_pass.forget();
     backend.compositor.state.hold_feedback = true;
     backend.gamepad.release_controller();
     // A client may already be waiting on a frame callback, with no commit to come.
@@ -927,11 +933,67 @@ fn render(backend: &mut WaylandBackend) -> Result<(), String> {
     let damage = Rectangle::from_size(size);
     let trackpad = winit.external_surface().is_some();
     let mut presentation_feedback = Vec::new();
+    winit.ensure_hdr_target()?;
+    // Colors (docs/color.md): ask clients for the screen's gamut (and HDR range in HDR mode),
+    // and find the description the main surface's content is in (untagged = sRGB).
+    let hdr = winit.hdr();
+    let description = {
+        use crate::core::color::{Description, NamedPrimaries};
+        let wide = winit.wide_color() && super::color_management::enabled();
+        let state = &mut backend.compositor.state;
+        let preferred = match (hdr, backend.display_hdr) {
+            (true, Some(caps)) => Description::hdr(NamedPrimaries::DisplayP3, &caps),
+            _ => None,
+        }
+        .unwrap_or_else(|| {
+            Description::sdr(if wide { NamedPrimaries::DisplayP3 } else { NamedPrimaries::Srgb })
+        });
+        state.color_management_state.set_preferred(preferred);
+        let description = state
+            .xdg_shell_state
+            .toplevel_surfaces()
+            .first()
+            .and_then(|toplevel| super::color_management::tree_description(toplevel.wl_surface()));
+        // HDR frames carry their dataspace in their own transactions (`HdrSwapchain`).
+        winit.set_dataspace(if hdr {
+            crate::core::color::dataspace::DISPLAY_P3
+        } else if wide {
+            crate::core::color::sdr_dataspace(description.as_deref())
+        } else {
+            crate::core::color::dataspace::UNKNOWN
+        });
+        if description != backend.content_description {
+            match &description {
+                Some(d) => log::info!(
+                    "color: content now {:?} primaries, {:?}, {:.4}-{:.0} cd/m² (reference {:.0}), mastering {:?}",
+                    d.named_primaries,
+                    d.transfer,
+                    d.luminances.min,
+                    d.luminances.max,
+                    d.luminances.reference,
+                    d.mastering_luminance
+                ),
+                None => log::info!("color: content now untagged (sRGB)"),
+            }
+            backend.content_description = description.clone();
+        }
+        description
+    };
+    // HDR headroom: ask Android for what this frame's content reaches (KWin tags each frame
+    // with it), so the screen only goes brighter while HDR is on screen. It also decides how the
+    // frame is converted and tagged (`crate::core::color::HdrFrame`).
+    let target = if hdr {
+        let available = backend.display_hdr.and_then(|caps| caps.headroom()).unwrap_or(1.0);
+        let needed = crate::core::color::Decode::needed_headroom(description.as_deref(), available);
+        // Steps of 0.25: small changes in the content don't each change the screen's brightness.
+        let headroom = (needed * 4.0).ceil() / 4.0;
+        winit.set_hdr_headroom(headroom);
+        crate::core::color::HdrFrame::for_headroom(headroom)
+    } else {
+        crate::core::color::HdrFrame::for_headroom(1.0)
+    };
     {
-        let (renderer, mut framebuffer) = winit
-            .bind()
-            .map_err(|error| format!("Failed to bind EGL surface: {error}"))?;
-
+        let renderer = winit.renderer();
         // Elements are drawn front to back, so the cursor goes first.
         let mut elements = Vec::new();
         if trackpad {
@@ -1001,18 +1063,68 @@ fn render(backend: &mut WaylandBackend) -> Result<(), String> {
         }
         let pad = backend.gamepad.elements(renderer, (size.w, size.h));
 
+
+        let (renderer, mut framebuffer) = if hdr {
+            match winit.bind_hdr()? {
+                Some(bound) => bound,
+                None => {
+                    // Every HDR buffer is still on screen or queued: draw on the next tick.
+                    backend.compositor.state.render_pending = true;
+                    return Ok(());
+                }
+            }
+        } else {
+            winit
+                .bind()
+                .map_err(|error| format!("Failed to bind EGL surface: {error}"))?
+        };
+        // HDR: no extra pass. Each texture is converted to linear Display P3 light as it is
+        // drawn, by swapping in the HDR shader (`hdr_pass`): the guest's surfaces with the
+        // description they're tagged with, the cursor and the gamepad overlay as sRGB.
+        let program = if hdr {
+            Some(
+                backend
+                    .hdr_pass
+                    .program(renderer)
+                    .map_err(|error| format!("HDR shader: {error:?}"))?,
+            )
+        } else {
+            None
+        };
         let mut frame = renderer
-            .render(&mut framebuffer, size, Transform::Flipped180)
+            // GL rows run bottom-up: the window's surface flips them, an HDR buffer doesn't.
+            .render(&mut framebuffer, size, if hdr { Transform::Normal } else { Transform::Flipped180 })
             .map_err(|error| format!("Failed to render frame: {error:?}"))?;
         frame
             .clear(Color32F::new(0.0, 0.0, 0.0, 1.0), &[damage])
             .map_err(|error| format!("Failed to clear frame: {error:?}"))?;
-        draw_render_elements(&mut frame, 1.0, &elements, &[damage])
-            .map_err(|error| format!("Failed to draw render elements: {error:?}"))?;
+        match &program {
+            Some(program) => {
+                use crate::core::color::Decode;
+                use super::hdr_pass::HdrPass;
+                // Back to front: the guest's surfaces, then the cursor over them.
+                let (surfaces, cursor): (Vec<_>, Vec<_>) =
+                    elements.iter().partition(|e| matches!(e, SurfaceElement::Surface(_)));
+                let decode = Decode::for_content(description.as_deref(), target.primaries);
+                frame.override_default_tex_program(program.clone(), HdrPass::uniforms(&decode, &target));
+                draw_render_elements(&mut frame, 1.0, &surfaces, &[damage])
+                    .map_err(|error| format!("Failed to draw render elements: {error:?}"))?;
+                frame.override_default_tex_program(program.clone(), HdrPass::uniforms(&Decode::for_content(None, target.primaries), &target));
+                if !cursor.is_empty() {
+                    draw_render_elements(&mut frame, 1.0, &cursor, &[damage])
+                        .map_err(|error| format!("Failed to draw the cursor: {error:?}"))?;
+                }
+            }
+            None => {
+                draw_render_elements(&mut frame, 1.0, &elements, &[damage])
+                    .map_err(|error| format!("Failed to draw render elements: {error:?}"))?;
+            }
+        }
         if !pad.is_empty() {
             draw_render_elements::<GlesRenderer, _, _>(&mut frame, 1.0, &pad, &[damage])
                 .map_err(|error| format!("Failed to draw the gamepad: {error:?}"))?;
         }
+        frame.clear_tex_program_override();
         // We rely on the nested compositor to do the sync for us.
         let _ = frame
             .finish()
@@ -1020,9 +1132,13 @@ fn render(backend: &mut WaylandBackend) -> Result<(), String> {
     }
 
     let submitting = Instant::now();
-    winit
-        .submit(Some(&[damage]))
-        .map_err(|error| format!("Failed to submit frame: {error}"))?;
+    if hdr {
+        winit.submit_hdr()?;
+    } else {
+        winit
+            .submit(Some(&[damage]))
+            .map_err(|error| format!("Failed to submit frame: {error}"))?;
+    }
     super::frame_stats::redrawn(submitting - started, submitting.elapsed());
 
     let compositor = &mut backend.compositor;

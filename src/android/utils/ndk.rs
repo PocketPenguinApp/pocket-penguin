@@ -234,3 +234,62 @@ pub fn input_device_vendor(android_app: &AndroidApp, device_id: i32) -> Option<i
         android_app.clone(),
     )
 }
+
+/// The screen's HDR capabilities (`Display.getHdrCapabilities`, and on Android 14+ the live
+/// `getHdrSdrRatio`), as Android reports them for this device. `None` if the lookup fails.
+pub fn hdr_capabilities(android_app: &AndroidApp) -> Option<crate::core::color::HdrCapabilities> {
+    fn lookup(env: &mut JNIEnv, activity: &JObject) -> jni::errors::Result<crate::core::color::HdrCapabilities> {
+        let window_manager = env
+            .call_method(activity, "getWindowManager", "()Landroid/view/WindowManager;", &[])?
+            .l()?;
+        let display = env
+            .call_method(&window_manager, "getDefaultDisplay", "()Landroid/view/Display;", &[])?
+            .l()?;
+        let caps = env
+            .call_method(&display, "getHdrCapabilities", "()Landroid/view/Display$HdrCapabilities;", &[])?
+            .l()?;
+        let mut result = crate::core::color::HdrCapabilities::default();
+        if !caps.is_null() {
+            let types = env.call_method(&caps, "getSupportedHdrTypes", "()[I", &[])?.l()?;
+            let types = jni::objects::JIntArray::from(types);
+            let len = env.get_array_length(&types)? as usize;
+            let mut values = vec![0; len];
+            env.get_int_array_region(&types, 0, &mut values)?;
+            // HDR_TYPE_DOLBY_VISION 1, HDR10 2, HLG 3, HDR10_PLUS 4: one bit each.
+            result.hdr_types = values.iter().filter(|t| (1..32).contains(*t)).fold(0, |bits, t| bits | 1 << t);
+            result.max_luminance = env.call_method(&caps, "getDesiredMaxLuminance", "()F", &[])?.f()? as f64;
+            result.min_luminance = env.call_method(&caps, "getDesiredMinLuminance", "()F", &[])?.f()? as f64;
+        }
+        // Android 14+; older versions throw NoSuchMethodError, which leaves the ratio unknown.
+        let available = env.call_method(&display, "isHdrSdrRatioAvailable", "()Z", &[]).and_then(|v| v.z());
+        match available {
+            Ok(true) => {
+                result.hdr_sdr_ratio = Some(env.call_method(&display, "getHdrSdrRatio", "()F", &[])?.f()? as f64);
+            }
+            Ok(false) => {}
+            Err(_) => {
+                let _ = env.exception_clear();
+            }
+        }
+        // Android 15+.
+        match env.call_method(&display, "getHighestHdrSdrRatio", "()F", &[]).and_then(|v| v.f()) {
+            Ok(ratio) => result.highest_hdr_sdr_ratio = Some(ratio as f64),
+            Err(_) => {
+                let _ = env.exception_clear();
+            }
+        }
+        Ok(result)
+    }
+    run_in_jvm(
+        |env, app| {
+            let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as *mut _jobject) };
+            let result = lookup(env, &activity);
+            if result.is_err() {
+                let _ = env.exception_clear();
+            }
+            result.ok()
+        },
+        android_app.clone(),
+    )
+}
+

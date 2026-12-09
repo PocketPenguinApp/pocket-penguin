@@ -1598,6 +1598,9 @@ pub fn setup(android_app: AndroidApp) -> PolarBearBackend {
     if fully_installed {
         PolarBearBackend::Wayland(WaylandBackend {
             compositor: Compositor::build().expect("Failed to build compositor"),
+            display_hdr: crate::android::utils::ndk::hdr_capabilities(&android_app),
+            hdr_pass: Default::default(),
+            content_description: None,
             graphic_renderer: None,
             clock: Clock::new(),
             key_counter: 0,

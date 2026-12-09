@@ -1,4 +1,5 @@
 pub mod core {
+    pub mod color;
     pub mod config;
     pub mod restart;
     pub mod sleep;
@@ -9,6 +10,7 @@ pub mod android {
     pub mod accessibility;
     pub mod clipboard;
     pub mod external_display;
+    pub mod hdr_swapchain;
 
     pub mod main;
     pub mod app {

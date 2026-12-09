@@ -1,5 +1,7 @@
 pub mod bind;
+pub mod color_management;
 mod compositor;
+mod hdr_pass;
 mod event_centralizer;
 mod event_handler;
 mod frame_clock;
@@ -50,6 +52,12 @@ pub enum TouchMode {
 
 pub struct WaylandBackend {
     pub compositor: Compositor,
+    /// What the phone's screen reports about HDR (read at start and when the window is shown).
+    pub display_hdr: Option<crate::core::color::HdrCapabilities>,
+    /// The HDR pass's shader and composition texture (see `hdr_pass`).
+    pub hdr_pass: hdr_pass::HdrPass,
+    /// The description the guest's frame was last tagged with, to log changes.
+    pub content_description: Option<std::sync::Arc<crate::core::color::Description>>,
     pub graphic_renderer: Option<WinitGraphicsBackend<GlesRenderer>>,
     pub android_app: AndroidApp,
     pub clock: Clock<Monotonic>,

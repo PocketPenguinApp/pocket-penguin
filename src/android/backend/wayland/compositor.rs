@@ -49,7 +49,7 @@ use smithay::{
     input::pointer::{CursorImageStatus, PointerHandle},
     reexports::wayland_server::{
         backend::{ClientData, ClientId, DisconnectReason, GlobalId},
-        protocol::{wl_buffer, wl_surface::WlSurface},
+        protocol::{wl_buffer, wl_shm, wl_surface::WlSurface},
         Client, ListeningSocket,
     },
 };
@@ -96,6 +96,8 @@ pub struct State {
     /// linux-dmabuf, offered when the device has a KGSL GPU (see [`create_dmabuf_global`]).
     pub dmabuf_state: DmabufState,
     pub dmabuf_global: Option<DmabufGlobal>,
+    /// wp_color_management_v1: wide-gamut and HDR descriptions (see `color_management`).
+    pub color_management_state: super::color_management::ColorManagementState,
     /// A client attached a new buffer since the last render.
     pub render_pending: bool,
     /// A client committed since frame callbacks were last released.
@@ -119,8 +121,17 @@ fn create_dmabuf_global(
 ) -> Option<DmabufGlobal> {
     use std::os::unix::fs::MetadataExt;
     let device = std::fs::metadata("/dev/kgsl-3d0").ok()?.rdev();
-    let formats = [Fourcc::Argb8888, Fourcc::Xrgb8888, Fourcc::Abgr8888, Fourcc::Xbgr8888]
-        .into_iter()
+    // 10-bit first: at the same size KWin picks them over 8-bit, which keeps gradients smooth
+    // once it renders wide gamut (see `color_management`).
+    let ten_bit: &[Fourcc] = if super::color_management::enabled() {
+        &[Fourcc::Abgr2101010, Fourcc::Xbgr2101010]
+    } else {
+        &[]
+    };
+    let formats = ten_bit
+        .iter()
+        .copied()
+        .chain([Fourcc::Argb8888, Fourcc::Xrgb8888, Fourcc::Abgr8888, Fourcc::Xbgr8888])
         .map(|code| Format { code, modifier: Modifier::Linear });
     let feedback = DmabufFeedbackBuilder::new(device, formats)
         .build()
@@ -136,6 +147,21 @@ impl DmabufHandler for State {
 
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
         use smithay::backend::allocator::Buffer;
+        {
+            // Once per format: which buffer formats clients send (e.g. KWin's 10-bit).
+            static SEEN: std::sync::Mutex<Vec<Fourcc>> = std::sync::Mutex::new(Vec::new());
+            let mut seen = SEEN.lock().unwrap();
+            if !seen.contains(&dmabuf.format().code) {
+                seen.push(dmabuf.format().code);
+                log::info!(
+                    "linux-dmabuf: first {:?} buffer ({}x{}, {:?})",
+                    dmabuf.format().code,
+                    dmabuf.width(),
+                    dmabuf.height(),
+                    dmabuf.format().modifier
+                );
+            }
+        }
         let linear = matches!(dmabuf.format().modifier, Modifier::Linear | Modifier::Invalid);
         if dmabuf.num_planes() == 1 && linear {
             let _ = notifier.successful::<State>();
@@ -554,7 +580,15 @@ impl Compositor {
         let state = State {
             compositor_state: CompositorState::new::<State>(&dh),
             xdg_shell_state: XdgShellState::new::<State>(&dh),
-            shm_state: ShmState::new::<State>(&dh, vec![]),
+            // Beyond the required ARGB8888/XRGB8888: 10-bit, which the renderer uploads too.
+            shm_state: ShmState::new::<State>(
+                &dh,
+                if super::color_management::enabled() {
+                    vec![wl_shm::Format::Abgr2101010, wl_shm::Format::Xbgr2101010]
+                } else {
+                    vec![]
+                },
+            ),
             data_device_state: DataDeviceState::new::<State>(&dh),
             seat_state,
             relative_pointer_state: RelativePointerManagerState::new::<State>(&dh),
@@ -567,6 +601,7 @@ impl Compositor {
             presentation_state: PresentationState::new::<State>(&dh, clock.id() as u32),
             dmabuf_state,
             dmabuf_global,
+            color_management_state: super::color_management::ColorManagementState::new(&dh),
             render_pending: false,
             frame_pending: false,
             hold_feedback: false,

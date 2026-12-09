@@ -19,6 +19,7 @@
 //! two traits for the winit backend.
 
 use crate::android::external_display::ExternalSurface;
+use crate::android::hdr_swapchain::HdrSwapchain;
 use khronos_egl::DynamicInstance;
 use smithay::backend::egl::display::PixelFormat;
 use smithay::{
@@ -50,17 +51,37 @@ struct ContextCandidate {
     pixel_format: PixelFormatRequirements,
 }
 
-fn create_egl_context(display: &EGLDisplay) -> Result<EGLContext, String> {
+fn create_egl_context(display: &EGLDisplay, hdr: bool) -> Result<EGLContext, String> {
+    // HDR: a 16-bit float window, where values above 1.0 are brighter than SDR white. Like the
+    // 10-bit configs, Adreno marks float configs EGL_SLOW_CONFIG though the GPU renders them.
+    let float_candidate = ContextCandidate {
+        label: "OpenGL ES 3.0 with 16-bit float (HDR) surface",
+        attributes: GlAttributes {
+            version: (3, 0),
+            profile: None,
+            debug: cfg!(debug_assertions),
+            vsync: false,
+        },
+        pixel_format: PixelFormatRequirements {
+            hardware_accelerated: None,
+            ..PixelFormatRequirements::_10f_bit()
+        },
+    };
     let candidates = [
         ContextCandidate {
-            label: "OpenGL ES 3.0 with 10-bit hardware-accelerated surface",
+            label: "OpenGL ES 3.0 with 10-bit surface",
             attributes: GlAttributes {
                 version: (3, 0),
                 profile: None,
                 debug: cfg!(debug_assertions),
                 vsync: false,
             },
-            pixel_format: PixelFormatRequirements::_10_bit(),
+            // Not `hardware_accelerated`: Adreno drivers mark every 10-bit and float config
+            // EGL_SLOW_CONFIG, though the GPU renders them; frame_stats shows the cost.
+            pixel_format: PixelFormatRequirements {
+                hardware_accelerated: None,
+                ..PixelFormatRequirements::_10_bit()
+            },
         },
         ContextCandidate {
             label: "OpenGL ES 3.0 with 8-bit hardware-accelerated surface",
@@ -109,7 +130,8 @@ fn create_egl_context(display: &EGLDisplay) -> Result<EGLContext, String> {
             },
         },
     ];
-    let mut errors = Vec::with_capacity(candidates.len());
+    let candidates = hdr.then_some(float_candidate).into_iter().chain(candidates);
+    let mut errors = Vec::new();
 
     for candidate in candidates {
         match EGLContext::new_with_config(display, candidate.attributes, candidate.pixel_format) {
@@ -198,7 +220,8 @@ fn create_egl_display(
 /// trait, from a given [`WindowAttributes`] struct, as well as given
 /// [`GlAttributes`] for further customization of the rendering pipeline and a
 /// corresponding [`WinitEventLoop`].
-pub fn bind(event_loop: &ActiveEventLoop) -> Result<WinitGraphicsBackend<GlesRenderer>, String> {
+/// `hdr`: try for a float window first (the screen can show HDR and it's wanted).
+pub fn bind(event_loop: &ActiveEventLoop, hdr: bool) -> Result<WinitGraphicsBackend<GlesRenderer>, String> {
     #[allow(deprecated)]
     let window = Arc::new(
         event_loop
@@ -215,7 +238,7 @@ pub fn bind(event_loop: &ActiveEventLoop) -> Result<WinitGraphicsBackend<GlesRen
             let display = create_egl_display(handle)
                 .map_err(|error| format!("Failed to create EGLDisplay: {error:?}"))?;
 
-            let context = create_egl_context(&display)?;
+            let context = create_egl_context(&display, hdr)?;
             let pixel_format = context
                 .pixel_format()
                 .ok_or_else(|| "EGL context did not expose a pixel format".to_string())?;
@@ -242,6 +265,17 @@ pub fn bind(event_loop: &ActiveEventLoop) -> Result<WinitGraphicsBackend<GlesRen
     let renderer = unsafe { GlesRenderer::new(context) }
         .map_err(|error| format!("Failed to create GLES Renderer: {error}"))?;
     let damage_tracking = display.supports_damage();
+    let wide_color = display
+        .extensions()
+        .iter()
+        .any(|ext| ext == "EGL_EXT_gl_colorspace_display_p3_passthrough" || ext == "EGL_EXT_gl_colorspace_display_p3");
+    let hdr = wide_color && pixel_format.color_bits >= 48;
+    log::info!(
+        "Display: {} color, {}-bit{} window",
+        if wide_color { "wide (Display P3)" } else { "sRGB" },
+        pixel_format.color_bits / 3,
+        if hdr { " float (HDR)" } else { "" }
+    );
 
     Ok(WinitGraphicsBackend {
         window: window.clone(),
@@ -251,6 +285,12 @@ pub fn bind(event_loop: &ActiveEventLoop) -> Result<WinitGraphicsBackend<GlesRen
         bind_size: None,
         pixel_format,
         external: None,
+        wide_color,
+        hdr,
+        hdr_swapchain: None,
+        hdr_texture: None,
+        hdr_headroom: 1.0,
+        dataspace: None,
         renderer,
     })
 }
@@ -303,6 +343,47 @@ pub struct WinitGraphicsBackend<R> {
     pixel_format: PixelFormat,
     /// Drawn to instead of `window` while an external monitor is connected.
     external: Option<ExternalTarget>,
+    /// The phone's screen shows Display P3: Android's EGL only offers the Display P3
+    /// colorspaces when SurfaceFlinger reports a wide-color display.
+    wide_color: bool,
+    /// HDR mode is wanted and possible: frames are drawn as HDR (`hdr_pass`) to `hdr_swapchain`.
+    hdr: bool,
+    /// HDR mode's target: float buffers on a layer of the app's own over the window
+    /// (`HdrSwapchain`). The window itself keeps one black buffer (for its touch area).
+    hdr_swapchain: Option<HdrSwapchain>,
+    /// The HDR buffer bound for the frame being drawn.
+    hdr_texture: Option<smithay::backend::renderer::gles::GlesTexture>,
+    /// The HDR headroom sent with each HDR frame (1 = SDR).
+    hdr_headroom: f64,
+    /// The dataspace set on the current target's buffers, to skip redundant calls.
+    dataspace: Option<i32>,
+}
+
+/// `ANativeWindow_setBuffersDataSpace` (API 28, in libnativewindow): the color space of the
+/// buffers queued to a window from now on. Looked up at run time, so older Android versions
+/// just keep untagged (sRGB) buffers.
+fn set_buffers_dataspace(window: *mut c_void, dataspace: i32) -> Option<i32> {
+    type SetDataSpace = unsafe extern "C" fn(*mut c_void, i32) -> i32;
+    static FUNCTION: std::sync::OnceLock<Option<SetDataSpace>> = std::sync::OnceLock::new();
+    let function = FUNCTION.get_or_init(|| unsafe {
+        let library = libc::dlopen(c"libnativewindow.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD);
+        let library = if library.is_null() {
+            libc::dlopen(c"libnativewindow.so".as_ptr(), libc::RTLD_NOW)
+        } else {
+            library
+        };
+        if library.is_null() {
+            log::warn!("libnativewindow.so not found: windows stay sRGB");
+            return None;
+        }
+        let symbol = libc::dlsym(library, c"ANativeWindow_setBuffersDataSpace".as_ptr());
+        if symbol.is_null() {
+            log::warn!("ANativeWindow_setBuffersDataSpace not found: windows stay sRGB");
+            return None;
+        }
+        Some(std::mem::transmute::<*mut c_void, SetDataSpace>(symbol))
+    });
+    function.map(|f| unsafe { f(window, dataspace) })
 }
 
 #[derive(Debug)]
@@ -335,17 +416,130 @@ impl WinitGraphicsBackend<GlesRenderer> {
             bind_size: None,
             surface,
         });
+        self.dataspace = None;
         Ok(())
     }
 
     pub fn detach_external(&mut self) {
         self.external = None;
+        self.dataspace = None;
+    }
+
+    /// Whether the current target shows more than sRGB. External displays count as sRGB:
+    /// Android tells apps nothing about a presentation display's gamut.
+    pub fn wide_color(&self) -> bool {
+        self.wide_color && self.external.is_none()
+    }
+
+    /// Frames on the current target go through the HDR pass. External displays stay SDR.
+    pub fn hdr(&self) -> bool {
+        self.hdr && self.external.is_none() && self.hdr_swapchain.is_some()
+    }
+
+    /// HDR mode: draw to an `HdrSwapchain` the size of the window, (re)made as needed. If
+    /// Android won't give one, HDR is off from here on and the window is drawn to as before.
+    pub fn ensure_hdr_target(&mut self) -> Result<(), String> {
+        if !self.hdr || self.external.is_some() || self.egl_surface.is_none() {
+            return Ok(());
+        }
+        let size = self.window_size();
+        if self.hdr_swapchain.as_ref().is_some_and(|chain| (chain.width, chain.height) == (size.w, size.h)) {
+            return Ok(());
+        }
+        self.hdr_swapchain = None;
+        self.hdr_texture = None;
+        // Android takes the window's touch area from the buffer on its own surface: give it one
+        // (black, under the HDR layer) at this size.
+        self.paint_window(Color32F::new(0.0, 0.0, 0.0, 1.0))?;
+        let window = match self.window.window_handle().map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::AndroidNdk(handle)) => handle.a_native_window,
+            _ => return Err("No native window for the HDR layer".into()),
+        };
+        match HdrSwapchain::new(window, size.w, size.h, &self._display, &mut self.renderer) {
+            Ok(chain) => {
+                self.hdr_swapchain = Some(chain);
+                Ok(())
+            }
+            Err(error) => {
+                log::warn!("No HDR layer ({error}): HDR is off");
+                self.hdr = false;
+                self.dataspace = None;
+                Ok(())
+            }
+        }
+    }
+
+    /// HDR mode: let the screen go `ratio` × SDR white (1 = SDR) from the next frame on.
+    pub fn set_hdr_headroom(&mut self, ratio: f64) {
+        if self.hdr_swapchain.is_some() && (ratio - self.hdr_headroom).abs() > 0.01 {
+            log::info!("HDR headroom {ratio}");
+        }
+        self.hdr_headroom = ratio;
+    }
+
+    /// HDR mode: bind the next HDR buffer. `None`: none is free yet; skip this frame.
+    pub fn bind_hdr(&mut self) -> Result<Option<(&mut GlesRenderer, smithay::backend::renderer::gles::GlesTarget<'_>)>, String> {
+        let Some(chain) = self.hdr_swapchain.as_mut() else {
+            return Err("no HDR layer".into());
+        };
+        let Some(texture) = chain.next_texture() else {
+            return Ok(None);
+        };
+        let texture = self.hdr_texture.insert(texture);
+        let framebuffer = self
+            .renderer
+            .bind(texture)
+            .map_err(|error| format!("Failed to bind the HDR buffer: {error:?}"))?;
+        Ok(Some((&mut self.renderer, framebuffer)))
+    }
+
+    /// HDR mode: show the frame drawn after `bind_hdr`.
+    pub fn submit_hdr(&mut self) -> Result<(), String> {
+        let Some(chain) = self.hdr_swapchain.as_mut() else {
+            return Ok(());
+        };
+        self.window.pre_present_notify();
+        chain.present(
+            &self._display,
+            &mut self.renderer,
+            crate::core::color::HdrFrame::for_headroom(self.hdr_headroom).dataspace,
+            self.hdr_headroom as f32,
+        )
+    }
+
+    /// Tag the buffers queued from now on with an Android dataspace (`crate::core::color::dataspace`).
+    pub fn set_dataspace(&mut self, dataspace: i32) {
+        if self.dataspace == Some(dataspace) {
+            return;
+        }
+        let window = match &self.external {
+            Some(target) => target.surface.native_window().as_ptr(),
+            None if self.egl_surface.is_some() => match self.window.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::AndroidNdk(handle)) => handle.a_native_window.as_ptr(),
+                _ => return,
+            },
+            None => return,
+        };
+        let Some(result) = set_buffers_dataspace(window, dataspace) else {
+            self.dataspace = Some(dataspace);
+            return;
+        };
+        if result == 0 {
+            log::info!("Window dataspace: {dataspace:#x}");
+            self.dataspace = Some(dataspace);
+        } else {
+            log::warn!("ANativeWindow_setBuffersDataSpace({dataspace:#x}) failed: {result}");
+            self.dataspace = Some(dataspace); // don't retry every frame
+        }
     }
 
     /// Let go of the phone's window as the app goes to the background, but keep drawing to the
     /// external monitor.
     pub fn suspend_window(&mut self) {
+        self.hdr_texture = None;
+        self.hdr_swapchain = None;
         self.egl_surface = None;
+        self.dataspace = None;
         self.bind_size = None;
     }
 
@@ -370,6 +564,7 @@ impl WinitGraphicsBackend<GlesRenderer> {
             handle,
         )?;
         self.egl_surface = Some(surface);
+        self.dataspace = None;
         Ok(())
     }
 
