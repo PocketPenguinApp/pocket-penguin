@@ -1,14 +1,15 @@
 #!/bin/sh
 # Builds Pocket Penguin's F-Droid repository and publishes it to GitHub Pages.
 #
-#   scripts/publish-fdroid-repo [--no-push]
+#   scripts/publish-fdroid-repo [--no-push] [--apk FILE]...
 #
 # Users add https://pocketpenguinapp.github.io/fdroid/repo to the F-Droid app. The repository
 # holds every APK attached to a GitHub release of PocketPenguinApp/pocket-penguin (tag pp-v*),
 # the store text from fastlane/metadata/android/en-US and fdroid/metadata, and an index signed
-# with the repository key.
+# with the repository key. --apk adds a signed APK that isn't attached to a release yet (it must
+# be the same file the release will carry, so the repository and the release agree).
 #
-# Needs: docker, gh (signed in), git. The repository key is $PP_SIGNING_DIR/fdroid-repo.p12
+# Needs: docker, git, and gh signed in or curl (public release downloads need no sign-in). The repository key is $PP_SIGNING_DIR/fdroid-repo.p12
 # (default ~/.pocketpenguin-signing); its password comes from $FDROID_PASS_CMD (a command that
 # prints it, e.g. a password manager CLI), else a prompt. The output is pushed to the gh-pages
 # branch of PocketPenguinApp/fdroid ($PP_FDROID_PAGES_REPO).
@@ -19,7 +20,16 @@ pages=${PP_FDROID_PAGES_REPO:-PocketPenguinApp/fdroid}
 src=${PP_SOURCE_REPO:-PocketPenguinApp/pocket-penguin}
 image=${PP_FDROID_IMAGE:-pocketpenguin-fdroidserver}
 app=io.github.pocketpenguinapp
-push=1; [ "${1:-}" = "--no-push" ] && push=0
+push=1; extra=""
+while [ $# -gt 0 ]; do
+    case $1 in
+        --no-push) push=0 ;;
+        --apk) [ -r "${2:-}" ] || { echo "--apk needs a readable file" >&2; exit 1; }
+               extra="$extra $(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift ;;
+        *) echo "Unknown option: $1" >&2; exit 1 ;;
+    esac
+    shift
+done
 [ -r "$dir/fdroid-repo.p12" ] || { echo "No repository key in $dir" >&2; exit 1; }
 
 work=$(mktemp -d)
@@ -35,9 +45,23 @@ cp "$HERE/assets/icon.png" "$work/ws/icon.png"
 cp "$dir/fdroid-repo.p12" "$work/keys/"
 
 echo "== APKs from the GitHub releases of $src"
-gh release list -R "$src" --limit 100 --json tagName --jq '.[].tagName' | grep '^pp-v' | while read -r tag; do
-    gh release download "$tag" -R "$src" -p '*.apk' -D "$work/ws/repo" --skip-existing
-done
+if gh auth status >/dev/null 2>&1; then
+    gh release list -R "$src" --limit 100 --json tagName --jq '.[].tagName' | grep '^pp-v' | while read -r tag; do
+        gh release download "$tag" -R "$src" -p '*.apk' -D "$work/ws/repo" --skip-existing
+    done
+else
+    # No gh sign-in: the releases are public, so read them through the unauthenticated API.
+    curl -fsSL "https://api.github.com/repos/$src/releases?per_page=100" |
+        python3 -c 'import json,sys
+for r in json.load(sys.stdin):
+    if r["tag_name"].startswith("pp-v") and not r["draft"]:
+        for a in r["assets"]:
+            if a["name"].endswith(".apk"): print(a["name"], a["browser_download_url"])' |
+        while read -r name url; do
+            [ -e "$work/ws/repo/$name" ] || curl -fsSL -o "$work/ws/repo/$name" "$url"
+        done
+fi
+for f in $extra; do cp "$f" "$work/ws/repo/"; done
 ls "$work/ws/repo"/*.apk >/dev/null 2>&1 || { echo "No release APKs found" >&2; exit 1; }
 ls -1 "$work/ws/repo"/*.apk | sed 's|.*/|   |'
 
