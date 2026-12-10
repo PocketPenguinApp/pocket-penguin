@@ -53,19 +53,9 @@ pub const ARCH_FS_ARCHIVE: &str = "https://github.com/termux/proot-distro/releas
 /// Project homepage, also the online documentation entry point.
 pub const DOCS_HOME_URL: &str = "https://localdesktop.github.io/";
 
-/// Download URL for the offline User Manual PDF matching the running version.
-/// The release asset is dot-free/hyphenated (GitHub turns spaces into dots).
-pub fn user_manual_url() -> String {
-    format!(
-        "https://github.com/localdesktop/localdesktop.github.io/releases/download/v{VERSION}/Local-Desktop-v{VERSION}-User-Manual.pdf"
-    )
-}
-
 pub const WAYLAND_SOCKET_NAME: &str = "wayland-0";
 
 pub const MAX_PANEL_LOG_ENTRIES: usize = 100;
-
-pub const SENTRY_DSN: &str = "https://d8af27f864ade027ff81ecadea91b02e@o4509548388417536.ingest.de.sentry.io/4509548392480848";
 
 /// PipeWire runtime path as seen from inside the proot guest.
 pub const PIPEWIRE_GUEST_RUNTIME_DIR: &str = "/tmp";

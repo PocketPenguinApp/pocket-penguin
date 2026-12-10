@@ -349,7 +349,6 @@ fn install_dependencies(options: &SetupOptions) -> StageOutput {
             .run();
 
             if installed() {
-                download_user_manual();
                 return;
             }
             mpsc_sender
@@ -371,25 +370,6 @@ fn install_dependencies(options: &SetupOptions) -> StageOutput {
             }
         }
     }));
-}
-
-/// Drop the offline User Manual for this app version onto the guest desktop.
-///
-/// The filename carries no version so an update overwrites the previous copy instead of landing
-/// beside it. Called once a fresh install or update has just succeeded — the only moment the
-/// manual on disk can be out of date — and best-effort: a failed download is not worth a retry.
-fn download_user_manual() {
-    let username = get_application_context().local_config.user.username;
-    let desktop_dir = chroot_home_dir(Path::new(arch_fs_root()), &username).join("Desktop");
-    if fs::create_dir_all(&desktop_dir).is_err() {
-        return;
-    }
-
-    let url = crate::core::config::user_manual_url();
-    let response = reqwest::blocking::get(&url).and_then(|it| it.error_for_status());
-    if let Ok(bytes) = response.and_then(|it| it.bytes()) {
-        let _ = fs::write(desktop_dir.join("Local Desktop - User Manual.pdf"), &bytes);
-    }
 }
 
 fn release_pipewire_package_lock() {
