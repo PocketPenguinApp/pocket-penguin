@@ -55,6 +55,7 @@ One list of everything open, in order; the sections below hold the details.
 11. **Sleep and clipboard follow-ups** (4.4, 4.1): sleep after an external display is unplugged
     while hidden; an Android copy while the desktop is in front; files on the clipboard.
 12. **Multiple displays** (2.2).
+13. **Light and dark follow Android** (4.9).
 
 ## Details by area (the order above wins)
 
@@ -234,7 +235,29 @@ Open:
      PipeWire libraries, the AAudio sink, classes.dex, Turnip, gamescope, FEX libraries). Steam
      support would carry the NonFreeAdd/NonFreeNet anti-features.
 
+9. **Light and dark follow Android** (added 2026-12-10; built 2026-12-10, in testing). Today the desktop ignores Android's
+   dark theme: the Xfce session is always dark (`localdesktop-kde-look` sets Breeze-Dark and
+   `prefer-dark`), and Plasma Mobile keeps its own setting. Add a setting, chosen at start up
+   (consent screen and settings): **Follow Android** (default), **Light**, **Dark**. Follow
+   Android reads the system's night mode at start and on change (the activity's `uiMode`), and
+   switches Plasma's color scheme and look (Breeze / Breeze Dark), the GTK theme, and the
+   `color-scheme` preference GTK 4 and portal-aware apps read, while the desktop runs.
+
 ## Backlog (parked: not in the queue, 2026-12-08)
+- **HDR mode: picture keeps its upright width after rotating to landscape (seen once, 0.1.1).**
+  Rotated from upright to landscape, the desktop kept the upright width and the rest of the
+  screen stayed black; it lasted, unlike a one-frame glitch. Didn't reproduce the next morning
+  (several rotations, buffers re-made at the new size within ~30 ms each time). Likely cause:
+  the HDR layer (`hdr_swapchain.rs`) is never told where to sit or how to stretch, so a buffer
+  from the old size shows unscaled at the top left over the window's black buffer until a frame
+  at the new size is presented; something kept that frame from coming (no redraw, a skipped
+  frame, or a stale window size). Seen alongside: very short (about one frame) glitches.
+  Fix when it can be reproduced: always stretch the layer over the window, and pre-rotate the
+  buffers to the screen's native orientation (in landscape today SurfaceFlinger composes the
+  layer on the GPU with ROT_90, CLIENT composition: costs battery, may explain the glitches);
+  add a rotation stress test checked through logs and dumpsys. While it's open: if it happens,
+  save `adb logcat -d` right away (the log rolls over within hours) and note the screen,
+  orientation and whether the desktop or Game Mode was in front.
 - **Green or grayscale video frames in Chromium/Brave.** Worked around with
   `--disable-gpu-memory-buffer-video-frames`; the root cause is open. The notes give two tests:
   memory pressure, and a Chromium trace.
