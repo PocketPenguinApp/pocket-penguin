@@ -904,7 +904,10 @@ fn schedule_frame(backend: &mut WaylandBackend) {
 fn render_frame(backend: &mut WaylandBackend) {
     match render(backend) {
         Ok(()) => {
-            backend.compositor.state.render_pending = false;
+            // Keep drawing while the window's buffer is still being repainted after a resize,
+            // even if nothing on the desktop changes.
+            backend.compositor.state.render_pending =
+                backend.graphic_renderer.as_ref().is_some_and(|winit| winit.window_paint_pending());
             backend.rendered_since_vsync = true;
         }
         Err(error) => {
@@ -994,6 +997,8 @@ fn render(backend: &mut WaylandBackend) -> Result<(), String> {
     };
     {
         let renderer = winit.renderer();
+        // HDR: what each surface is tagged with, by element id (see the HDR draw below).
+        let mut surface_descriptions = std::collections::HashMap::new();
         // Elements are drawn front to back, so the cursor goes first.
         let mut elements = Vec::new();
         if trackpad {
@@ -1035,6 +1040,9 @@ fn render(backend: &mut WaylandBackend) -> Result<(), String> {
         }
         for surface in backend.compositor.state.xdg_shell_state.toplevel_surfaces() {
             let surface = surface.wl_surface();
+            if hdr {
+                super::color_management::surface_descriptions(surface, &mut surface_descriptions);
+            }
             // The scale passed here only positions subsurfaces; element sizes come from the
             // draw scale, so scale-aware surfaces are scaled up by wrapping each element.
             let scale = surface_scale(surface).unwrap_or(1.0);
@@ -1105,10 +1113,27 @@ fn render(backend: &mut WaylandBackend) -> Result<(), String> {
                 // Back to front: the guest's surfaces, then the cursor over them.
                 let (surfaces, cursor): (Vec<_>, Vec<_>) =
                     elements.iter().partition(|e| matches!(e, SurfaceElement::Surface(_)));
-                let decode = Decode::for_content(description.as_deref(), target.primaries);
-                frame.override_default_tex_program(program.clone(), HdrPass::uniforms(&decode, &target));
-                draw_render_elements(&mut frame, 1.0, &surfaces, &[damage])
-                    .map_err(|error| format!("Failed to draw render elements: {error:?}"))?;
+                // Each surface is decoded with its own description: runs of neighbouring
+                // surfaces that share one are drawn together, the backmost run first.
+                // (Decoding all with the main surface's made KWin's untagged subsurface,
+                // after a rotation, three times too bright.)
+                let tag = |element: &&SurfaceElement| {
+                    surface_descriptions.get(smithay::backend::renderer::element::Element::id(*element)).cloned().flatten()
+                };
+                let mut runs: Vec<(Option<std::sync::Arc<crate::core::color::Description>>, Vec<&SurfaceElement>)> = Vec::new();
+                for element in &surfaces {
+                    let description = tag(element);
+                    match runs.last_mut() {
+                        Some((run, members)) if *run == description => members.push(*element),
+                        _ => runs.push((description, vec![*element])),
+                    }
+                }
+                for (run_description, members) in runs.iter().rev() {
+                    let decode = Decode::for_content(run_description.as_deref(), target.primaries);
+                    frame.override_default_tex_program(program.clone(), HdrPass::uniforms(&decode, &target));
+                    draw_render_elements(&mut frame, 1.0, members, &[damage])
+                        .map_err(|error| format!("Failed to draw render elements: {error:?}"))?;
+                }
                 frame.override_default_tex_program(program.clone(), HdrPass::uniforms(&Decode::for_content(None, target.primaries), &target));
                 if !cursor.is_empty() {
                     draw_render_elements(&mut frame, 1.0, &cursor, &[damage])

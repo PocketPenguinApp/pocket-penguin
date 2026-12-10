@@ -290,6 +290,7 @@ pub fn bind(event_loop: &ActiveEventLoop, hdr: bool) -> Result<WinitGraphicsBack
         hdr_swapchain: None,
         hdr_texture: None,
         hdr_headroom: 1.0,
+        window_painted: None,
         dataspace: None,
         renderer,
     })
@@ -351,12 +352,49 @@ pub struct WinitGraphicsBackend<R> {
     /// HDR mode's target: float buffers on a layer of the app's own over the window
     /// (`HdrSwapchain`). The window itself keeps one black buffer (for its touch area).
     hdr_swapchain: Option<HdrSwapchain>,
+    /// HDR mode: the window surface's size when its black buffer was last painted, how many
+    /// times in a row it was painted at that size, and whether the last paint's buffer had that
+    /// size. Android clips the HDR layer to that buffer, so it is painted again whenever the
+    /// surface's size changes, until a buffer of the new size has gone out: after a rotation EGL
+    /// can go on handing out buffers of the old shape for a few frames. A buffer of the old shape
+    /// left the layer clipped to a square of the screen (the rest black), or all of it black.
+    window_painted: Option<((i32, i32), u8, bool)>,
     /// The HDR buffer bound for the frame being drawn.
     hdr_texture: Option<smithay::backend::renderer::gles::GlesTexture>,
     /// The HDR headroom sent with each HDR frame (1 = SDR).
     hdr_headroom: f64,
     /// The dataspace set on the current target's buffers, to skip redundant calls.
     dataspace: Option<i32>,
+}
+
+/// How many times in a row the window's black buffer is painted after its size changes: at
+/// least `MIN` (enough to use up a buffer EGL took at the old size), and on, up to `MAX`
+/// (a second at 60 Hz), until one of the new size has gone out.
+const WINDOW_PAINTS_MIN: u8 = 3;
+const WINDOW_PAINTS_MAX: u8 = 60;
+
+/// The size of the buffers a window's surface hands out now (`ANativeWindow_getWidth`/`Height`,
+/// API 9, in libandroid). `None` if Android won't say.
+fn native_window_size(window: *mut c_void) -> Option<(i32, i32)> {
+    type GetSize = unsafe extern "C" fn(*mut c_void) -> i32;
+    static FUNCTIONS: std::sync::OnceLock<Option<(GetSize, GetSize)>> = std::sync::OnceLock::new();
+    let (width, height) = (*FUNCTIONS.get_or_init(|| unsafe {
+        let library = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW);
+        if library.is_null() {
+            return None;
+        }
+        let width = libc::dlsym(library, c"ANativeWindow_getWidth".as_ptr());
+        let height = libc::dlsym(library, c"ANativeWindow_getHeight".as_ptr());
+        if width.is_null() || height.is_null() {
+            return None;
+        }
+        Some((
+            std::mem::transmute::<*mut c_void, GetSize>(width),
+            std::mem::transmute::<*mut c_void, GetSize>(height),
+        ))
+    }))?;
+    let size = unsafe { (width(window), height(window)) };
+    (size.0 > 0 && size.1 > 0).then_some(size)
 }
 
 /// `ANativeWindow_setBuffersDataSpace` (API 28, in libnativewindow): the color space of the
@@ -440,21 +478,45 @@ impl WinitGraphicsBackend<GlesRenderer> {
     /// Android won't give one, HDR is off from here on and the window is drawn to as before.
     pub fn ensure_hdr_target(&mut self) -> Result<(), String> {
         if !self.hdr || self.external.is_some() || self.egl_surface.is_none() {
+            // Whatever the window shows meanwhile, paint it again when HDR frames go back to it.
+            self.window_painted = None;
             return Ok(());
         }
         let size = self.window_size();
-        if self.hdr_swapchain.as_ref().is_some_and(|chain| (chain.width, chain.height) == (size.w, size.h)) {
-            return Ok(());
-        }
-        self.hdr_swapchain = None;
-        self.hdr_texture = None;
-        // Android takes the window's touch area from the buffer on its own surface: give it one
-        // (black, under the HDR layer) at this size.
-        self.paint_window(Color32F::new(0.0, 0.0, 0.0, 1.0))?;
         let window = match self.window.window_handle().map(|handle| handle.as_raw()) {
             Ok(RawWindowHandle::AndroidNdk(handle)) => handle.a_native_window,
             _ => return Err("No native window for the HDR layer".into()),
         };
+        // Android takes the window's touch area from the buffer on its own surface, and clips
+        // the HDR layer to it: keep a black one (under the HDR layer) at the surface's size.
+        let surface_size = native_window_size(window.as_ptr());
+        let chain_fits =
+            self.hdr_swapchain.as_ref().is_some_and(|chain| (chain.width, chain.height) == (size.w, size.h));
+        // Without a size from Android, paint when the layer is (re)made, as before.
+        let (paints, fits) = match (surface_size, self.window_painted) {
+            (Some(now), Some((painted, count, fits))) if now == painted => (count, fits),
+            _ => (0, false),
+        };
+        let repaint = match surface_size {
+            Some(_) => paints < WINDOW_PAINTS_MIN || (!fits && paints < WINDOW_PAINTS_MAX),
+            None => !chain_fits,
+        };
+        if repaint {
+            let drawn = self.paint_window(Color32F::new(0.0, 0.0, 0.0, 1.0))?;
+            let fits = surface_size.is_some() && drawn == surface_size;
+            if self.window_painted.is_some() && (paints == 0 || !fits) {
+                log::info!("HDR: window surface {surface_size:?}, painted a buffer of {drawn:?} under the layer");
+            }
+            if !fits && paints + 1 == WINDOW_PAINTS_MAX {
+                log::warn!("HDR: the window's buffers stay {drawn:?}, not {surface_size:?}");
+            }
+            self.window_painted = surface_size.map(|size| (size, paints + 1, fits));
+        }
+        if chain_fits {
+            return Ok(());
+        }
+        self.hdr_swapchain = None;
+        self.hdr_texture = None;
         match HdrSwapchain::new(window, size.w, size.h, &self._display, &mut self.renderer) {
             Ok(chain) => {
                 self.hdr_swapchain = Some(chain);
@@ -467,6 +529,12 @@ impl WinitGraphicsBackend<GlesRenderer> {
                 Ok(())
             }
         }
+    }
+
+    /// HDR mode: the window's black buffer still has to be painted again (`window_painted`).
+    pub fn window_paint_pending(&self) -> bool {
+        matches!(self.window_painted, Some((_, count, fits))
+            if count < WINDOW_PAINTS_MIN || (!fits && count < WINDOW_PAINTS_MAX))
     }
 
     /// HDR mode: let the screen go `ratio` × SDR white (1 = SDR) from the next frame on.
@@ -541,6 +609,7 @@ impl WinitGraphicsBackend<GlesRenderer> {
         self.egl_surface = None;
         self.dataspace = None;
         self.bind_size = None;
+        self.window_painted = None;
     }
 
     pub fn window_visible(&self) -> bool {
@@ -569,10 +638,12 @@ impl WinitGraphicsBackend<GlesRenderer> {
     }
 
     /// Fill the phone's own window with one color, for when it serves as a trackpad.
-    pub fn paint_window(&mut self, color: Color32F) -> Result<(), String> {
+    /// Fill the window with `color`. Returns the size of the buffer that was filled, as EGL
+    /// reports it (`None` without a window or an answer).
+    pub fn paint_window(&mut self, color: Color32F) -> Result<Option<(i32, i32)>, String> {
         let size = self.window_size();
         let Some(egl_surface) = self.egl_surface.as_mut() else {
-            return Ok(());
+            return Ok(None);
         };
         if Some(size) != self.bind_size {
             egl_surface.resize(size.w, size.h, 0, 0);
@@ -594,9 +665,11 @@ impl WinitGraphicsBackend<GlesRenderer> {
                 .finish()
                 .map_err(|error| format!("Failed to finish the window: {error:?}"))?;
         }
+        let drawn = egl_surface.get_size().map(|size| (size.w, size.h));
         egl_surface
             .swap_buffers(None)
-            .map_err(|error| format!("Failed to submit the window: {error}"))
+            .map_err(|error| format!("Failed to submit the window: {error}"))?;
+        Ok(drawn)
     }
 }
 

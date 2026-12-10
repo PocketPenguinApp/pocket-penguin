@@ -158,6 +158,26 @@ pub fn tree_description(root: &WlSurface) -> Option<Arc<Description>> {
     found.into_inner()
 }
 
+/// Each surface's own description in `root`'s tree (subsurfaces included), by the id its
+/// render element carries: a client can tag its surfaces differently (KWin's subsurfaces
+/// after a rotation), and each is decoded with its own. `None`: untagged, i.e. sRGB.
+pub fn surface_descriptions(
+    root: &WlSurface,
+    into: &mut std::collections::HashMap<smithay::backend::renderer::element::Id, Option<Arc<Description>>>,
+) {
+    use smithay::wayland::compositor::{with_surface_tree_downward, TraversalAction};
+    with_surface_tree_downward(
+        root,
+        (),
+        |_, _, _| TraversalAction::DoChildren(()),
+        |surface, states, _| {
+            let description = states.cached_state.get::<ColorSurfaceState>().current().description.clone();
+            into.insert(smithay::backend::renderer::element::Id::from_wayland_resource(surface), description);
+        },
+        |_, _, _| true,
+    );
+}
+
 /// Marks a surface that has a wp_color_management_surface_v1 (only one is allowed).
 #[derive(Default)]
 struct HasColorSurface(AtomicBool);

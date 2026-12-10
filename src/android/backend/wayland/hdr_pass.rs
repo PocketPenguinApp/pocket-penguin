@@ -53,7 +53,16 @@ vec3 srgb_to_linear(vec3 c) {
 
 void main() {
     vec4 color = texture2D(tex, v_coords);
-    vec3 rgb = max(color.rgb, vec3(0.0));
+#if defined(NO_ALPHA)
+    color.a = 1.0;
+#endif
+    // Textures hold premultiplied alpha: decode the colour itself, then premultiply again. A
+    // shader that treated every pixel as opaque painted transparent surfaces black over the
+    // desktop (KWin adds one after a rotation: the whole screen went black).
+    float a = clamp(color.a, 0.0, 1.0);
+    // Premultiplied colour never exceeds its alpha: clamp, so a client that breaks that rule
+    // (or 8-bit rounding) can't blow a nearly transparent pixel up to many times SDR white.
+    vec3 rgb = a > 0.0 ? clamp(color.rgb / a, vec3(0.0), vec3(1.0)) : vec3(0.0);
     vec3 light;
     if (gamma22 > 0.5) {
         light = (lum.x + (lum.y - lum.x) * pow(rgb, vec3(2.2))) / lum.z;
@@ -64,7 +73,7 @@ void main() {
     if (pq_white > 0.0) {
         target = pq_encode(max(target, vec3(0.0)) * pq_white);
     }
-    gl_FragColor = vec4(target, 1.0) * alpha;
+    gl_FragColor = vec4(target * a, a) * alpha;
 }
 "#;
 

@@ -35,6 +35,8 @@ const WINDOW: Duration = Duration::from_secs(2);
 static ENABLED: OnceLock<bool> = OnceLock::new();
 static COMMITS: AtomicU64 = AtomicU64::new(0);
 static PROBED: AtomicU64 = AtomicU64::new(0);
+/// Copied client frames still to log the levels of (set after a resize).
+static LEVELS_LEFT: AtomicU64 = AtomicU64::new(0);
 static GREEN: AtomicU64 = AtomicU64::new(0);
 static GREEN_TOTAL: AtomicU64 = AtomicU64::new(0);
 static SYNC_FRAMES: AtomicU64 = AtomicU64::new(0);
@@ -112,6 +114,7 @@ fn probe_frame(pixels: &[u8], stride: usize, width: i32, height: i32, format: Fo
     let mut shaded_green = 0;
     // Samples that are synctest's pure red, green or blue.
     let mut primaries = [0usize; 3];
+    let (mut level_sum, mut level_max) = (0u64, 0u8);
     for row in 0..GRID.1 {
         let y = (2 * row + 1) * height / (2 * GRID.1);
         for column in 0..GRID.0 {
@@ -120,6 +123,9 @@ fn probe_frame(pixels: &[u8], stride: usize, width: i32, height: i32, format: Fo
                 return;
             };
             let (r, g, b) = (pixel[red], pixel[1], pixel[blue]);
+            let level = r.max(g).max(b);
+            level_sum += level as u64;
+            level_max = level_max.max(level);
             if r < 12 && g < 12 && b < 12 {
                 black += 1;
             }
@@ -139,6 +145,13 @@ fn probe_frame(pixels: &[u8], stride: usize, width: i32, height: i32, format: Fo
     }
     PROBED.fetch_add(1, Ordering::Relaxed);
     let samples = GRID.0 * GRID.1;
+    if LEVELS_LEFT.load(Ordering::Relaxed) > 0 {
+        LEVELS_LEFT.fetch_sub(1, Ordering::Relaxed);
+        log::info!(
+            "frame-stats: client frame {format:?} {width}x{height} levels (0-255): max {level_max}, mean {}",
+            level_sum / samples as u64
+        );
+    }
     probe_synctest(primaries, samples);
     if black * 100 >= samples * 95 {
         log::warn!(
@@ -353,6 +366,9 @@ pub fn empty_frame(toplevels: usize) {
 /// The phone's window was resized; `same` when the size didn't change.
 pub fn window_resized(width: i32, height: i32, same: bool) {
     if enabled() {
+        if !same {
+            LEVELS_LEFT.store(40, Ordering::Relaxed);
+        }
         log::warn!(
             "frame-stats: window resize to {width}x{height}{}",
             if same { " (same size)" } else { "" }
