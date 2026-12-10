@@ -39,7 +39,15 @@ One list of everything open, in order; the sections below hold the details.
    its moved Linux install. **0.1.0 published 2026-12-08** on GitHub Releases (tag `pp-v0.1.0`);
    the old app is removed from the test phone. **Own F-Droid repository live** at
    https://pocketpenguinapp.github.io/fdroid/repo (IzzyOnDroid skipped: its policy rejects
-   AI-assisted code). Left: F-Droid's main catalogue (from-source builds). How-to: [docs/releasing.md](docs/releasing.md).
+   AI-assisted code). **0.1.2 published 2026-12-10** (privacy release). Left: F-Droid's main catalogue, plan
+   decided 2026-12-10: (a) remove committed build leftovers; (b) move the Linux-side binaries
+   (Turnip, shims, gamescope and the shipped Arch packages, glibc loader, overlay) out of the APK
+   into a consent-covered download built from source in this repo, with pinned checksums;
+   (c) build proot/talloc and the Android PipeWire stack from source; (d) F-Droid recipe
+   (rustup + NDK + patched xbuild, no Docker), tested with fdroidserver locally; (e) reproducible
+   builds so F-Droid ships the APK with our signature (users can move between our repository
+   and F-Droid without losing their Linux install); (f) merge request to fdroiddata (needs the
+   owner's GitLab account). Anti-feature: NonFreeAdd (Steam). How-to: [docs/releasing.md](docs/releasing.md).
 4. **Wide-gamut, 10-bit and HDR displays** (4.6).
 5. **Desktop terminal and SSH shortcuts** (4.2).
 6. **Android keyboard text beyond ASCII** (2.0).
