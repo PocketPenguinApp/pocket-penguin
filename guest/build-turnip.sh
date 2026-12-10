@@ -1,16 +1,17 @@
 #!/bin/sh
-# Builds guest/blobs/turnip-kgsl.tar.xz (Mesa's Turnip with the KGSL backend, installed at
-# /opt/turnip-kgsl) on the phone, inside the live session (which has the network): the release
+# Builds Mesa's Turnip with the KGSL backend into guest/parts/base/opt/turnip-kgsl (packed by
+# build-linux-parts.sh; installed at /opt/turnip-kgsl) on the phone, inside the live session (which has the network): the release
 # tarball, sha256-checked, with patches/mesa/*.patch applied in name order.
 # Usage: build-turnip.sh   (takes a while: a full Turnip build on the phone)
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
+PKG=${LD_PKG:-io.github.pocketpenguinapp}
 VERSION=26.2.3
 SHA256=1628058a8d2c0615975de5a15ab7bbb9638c50000b5bed9456ff423ea034a81f
 STAGE=/root/build/turnip
-adb shell "run-as app.polarbear sh -c 'rm -rf files/arch$STAGE && mkdir -p files/arch$STAGE/patches'"
+adb shell "run-as $PKG sh -c 'rm -rf files/arch$STAGE && mkdir -p files/arch$STAGE/patches'"
 for f in "$HERE"/../patches/mesa/*.patch; do
-    adb shell "run-as app.polarbear sh -c 'cat > files/arch$STAGE/patches/$(basename "$f")'" < "$f"
+    adb shell "run-as $PKG sh -c 'cat > files/arch$STAGE/patches/$(basename "$f")'" < "$f"
 done
 "$HERE/../scripts/device/ld-run" "set -e; cd $STAGE
 curl -fsSL -o mesa.tar.xz https://archive.mesa3d.org/mesa-$VERSION.tar.xz
@@ -25,5 +26,6 @@ meson setup build -Dbuildtype=release -Dprefix=/opt/turnip-kgsl -Dlibdir=lib -Db
 DESTDIR=$STAGE/root ninja -C build install > ../ninja.log 2>&1 || { tail -30 ../ninja.log; exit 1; }
 tar -C $STAGE/root --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 -cJf $STAGE/turnip-kgsl.tar.xz opt/turnip-kgsl
 echo built" 7200 | tee /dev/stderr | grep -q '^built$'
-adb shell "run-as app.polarbear cat files/arch$STAGE/turnip-kgsl.tar.xz" > "$HERE/blobs/turnip-kgsl.tar.xz"
-echo "guest/blobs/turnip-kgsl.tar.xz: $(sha256sum "$HERE/blobs/turnip-kgsl.tar.xz" | cut -d' ' -f1)"
+rm -rf "$HERE/parts/base/opt/turnip-kgsl"; mkdir -p "$HERE/parts/base"
+adb exec-out "run-as $PKG cat files/arch$STAGE/turnip-kgsl.tar.xz" | tar -xJ -C "$HERE/parts/base"
+echo "built guest/parts/base/opt/turnip-kgsl"

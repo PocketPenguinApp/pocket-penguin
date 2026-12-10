@@ -1,0 +1,36 @@
+#!/bin/sh
+# Publishes the archives guest/linux-parts.lock pins (built by guest/build-linux-parts.sh into
+# dist/linux-parts/) to the linux-parts/ folder of PocketPenguinApp/fdroid's gh-pages branch,
+# served at https://pocketpenguinapp.github.io/fdroid/linux-parts/. Files are only added, never
+# replaced or removed: released app versions download the archives they pin, by checksum.
+# Run before publishing an APK built with a new lock file.
+#   scripts/publish-linux-parts [--no-push]
+set -eu
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+pages=${PP_FDROID_PAGES_REPO:-PocketPenguinApp/fdroid}
+push=1; [ "${1:-}" = "--no-push" ] && push=0
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+git clone -q --depth 1 --branch gh-pages "git@github.com:$pages.git" "$work/pages"
+mkdir -p "$work/pages/linux-parts"
+grep -v '^#' "$HERE/guest/linux-parts.lock" | while read -r name sha url; do
+    file=${url##*/}
+    src=$HERE/dist/linux-parts/$file
+    dest=$work/pages/linux-parts/$file
+    if [ -e "$dest" ]; then
+        echo "$sha  $dest" | sha256sum -c --quiet || { echo "$file is published with other content" >&2; exit 1; }
+        echo "$name: $file already published"
+        continue
+    fi
+    [ -r "$src" ] || { echo "Missing $src: run guest/build-linux-parts.sh" >&2; exit 1; }
+    echo "$sha  $src" | sha256sum -c --quiet || { echo "$src does not match the lock file" >&2; exit 1; }
+    cp "$src" "$dest"
+    echo "$name: adding $file"
+done
+git -C "$work/pages" add linux-parts
+if git -C "$work/pages" diff --cached --quiet; then echo "Nothing to publish."; exit 0; fi
+[ $push = 1 ] || { echo "Not pushed (--no-push)."; exit 0; }
+git -C "$work/pages" -c user.name="$(git -C "$HERE" config user.name)" -c user.email="$(git -C "$HERE" config user.email)" \
+    commit -q -m "Add Linux parts"
+git -C "$work/pages" push -q origin gh-pages
+echo "Published to https://pocketpenguinapp.github.io/fdroid/linux-parts/"

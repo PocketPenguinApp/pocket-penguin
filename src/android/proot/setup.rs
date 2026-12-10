@@ -1278,26 +1278,25 @@ fn fix_xkb_symlink(options: &SetupOptions) -> StageOutput {
 
 /// Guest files that ship with the app: `guest/` in the repo, packed by guest/build-overlay.sh.
 const GUEST_OVERLAY_ASSET: &str = "guest-overlay.tar";
-/// Mesa Turnip built with the KGSL backend (the Adreno driver behind Zink), for /opt/turnip-kgsl.
-const TURNIP_ASSET: &str = "turnip-kgsl.tar.xz";
-const TURNIP_DIR: &str = "opt/turnip-kgsl";
 /// Resolvers for when Android reports none: IPv6 first, because on 2026-10-23 the carrier
 /// refused IPv4 connections to these public resolvers.
 const FALLBACK_DNS_SERVERS: &[&str] = &["2606:4700:4700::1111", "2001:4860:4860::8888", "1.1.1.1"];
 
 /// Installs the guest files shipped in the APK on every start. Files under `managed/` are
 /// rewritten whenever they differ, so app updates reach them; files under `seed/` are written
-/// only when missing, so user edits stick. Turnip is unpacked again when the shipped build
-/// changes, and /etc/resolv.conf follows Android's DNS servers.
+/// only when missing, so user edits stick. Then the Linux parts the user's choices include (GPU
+/// driver and shims; Steam's) are downloaded if this version pins others (`parts`), and
+/// /etc/resolv.conf follows Android's DNS servers.
 fn setup_guest_overlay(options: &SetupOptions) -> StageOutput {
     let fs_root = Path::new(arch_fs_root());
     match read_asset(&options.android_app, GUEST_OVERLAY_ASSET)
-        .and_then(|overlay| install_guest_overlay(fs_root, &overlay, &options.android_app))
+        .and_then(|overlay| install_guest_overlay(fs_root, &overlay))
     {
         Ok(()) => {}
         Err(error) => log::error!("Failed to install the guest overlay: {error}"),
     }
     write_resolv_conf(fs_root, &dns_servers(&options.android_app));
+    super::parts::install(fs_root, &get_application_context().local_config.choices);
     None
 }
 
@@ -1311,27 +1310,16 @@ fn read_asset(android_app: &AndroidApp, name: &str) -> std::io::Result<Vec<u8>> 
     Ok(bytes)
 }
 
-fn install_guest_overlay(
-    fs_root: &Path,
-    overlay: &[u8],
-    android_app: &AndroidApp,
-) -> std::io::Result<()> {
+fn install_guest_overlay(fs_root: &Path, overlay: &[u8]) -> std::io::Result<()> {
     // For testing edited guest files on the device: leave the managed ones alone.
     let keep_managed = fs_root.join("etc/localdesktop/dev-keep-managed").exists();
     if keep_managed {
         log::warn!("Guest overlay: /etc/localdesktop/dev-keep-managed exists, managed files left as they are");
     }
-    let mut turnip_sha256 = None;
     let mut written = 0;
     for entry in Archive::new(overlay).entries()? {
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
-        if path == Path::new("turnip-kgsl.sha256") {
-            let mut sha256 = String::new();
-            entry.read_to_string(&mut sha256)?;
-            turnip_sha256 = Some(sha256.trim().to_string());
-            continue;
-        }
         let (managed, relative) = if let Ok(relative) = path.strip_prefix("managed") {
             (true, relative)
         } else if let Ok(relative) = path.strip_prefix("seed") {
@@ -1372,34 +1360,6 @@ fn install_guest_overlay(
         written += 1;
     }
     log::info!("Guest overlay: {written} files written");
-    if let Some(sha256) = turnip_sha256 {
-        install_turnip(fs_root, &sha256, android_app)?;
-    }
-    Ok(())
-}
-
-fn install_turnip(fs_root: &Path, sha256: &str, android_app: &AndroidApp) -> std::io::Result<()> {
-    let dir = fs_root.join(TURNIP_DIR);
-    let stamp = dir.join(".localdesktop-sha256");
-    if fs::read_to_string(&stamp).is_ok_and(|installed| installed.trim() == sha256) {
-        return Ok(());
-    }
-    let archive = read_asset(android_app, TURNIP_ASSET)?;
-    // The archive holds opt/turnip-kgsl/...; unpack it aside, then swap it in whole.
-    let staging = fs_root.join("opt/.turnip-kgsl.localdesktop-new");
-    let _ = fs::remove_dir_all(&staging);
-    Archive::new(XzDecoder::new(archive.as_slice())).unpack(&staging)?;
-    let unpacked = staging.join(TURNIP_DIR);
-    fs::write(unpacked.join(".localdesktop-sha256"), sha256)?;
-    let old = fs_root.join("opt/.turnip-kgsl.localdesktop-old");
-    let _ = fs::remove_dir_all(&old);
-    if dir.exists() {
-        fs::rename(&dir, &old)?;
-    }
-    fs::rename(&unpacked, &dir)?;
-    let _ = fs::remove_dir_all(&old);
-    let _ = fs::remove_dir_all(&staging);
-    log::info!("Installed Turnip (sha256 {sha256}) in /{TURNIP_DIR}");
     Ok(())
 }
 
@@ -1519,7 +1479,7 @@ pub fn setup(android_app: AndroidApp) -> PolarBearBackend {
         Box::new(setup_onboard_signal_fix), // Step 10. Wrap Onboard to survive proot fstat/signal.set_wakeup_fd failure
         Box::new(setup_xfce_wayland), // Step 11. Setup Xfce Wayland launch and HiDPI scaling
         Box::new(fix_xkb_symlink),    // Step 12. Fix xkb symlink
-        Box::new(setup_guest_overlay), // Step 13. Install shipped guest files (Plasma Mobile session, GPU shims, Turnip) and DNS
+        Box::new(setup_guest_overlay), // Step 13. Install shipped guest files and DNS, download the Linux parts (GPU driver and shims; Steam's)
     ];
 
     let handle_stage_error = |e: Box<dyn std::any::Any + Send>, sender: &Sender<SetupMessage>| {

@@ -1,9 +1,7 @@
 use crate::android::utils::application_context::get_application_context;
 use crate::core::config;
-use std::ffi::CString;
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::{mpsc, Arc, OnceLock};
@@ -16,7 +14,12 @@ pub type Log = Arc<dyn Fn(String) + Send + Sync>;
 /// How long to keep reading output after a command has ended.
 const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 
-const SUPPORT_CHECK_BINARY: &str = "ld-linux-aarch64.so.1";
+/// The support check runs this Android program under proot with the host's root: it tests the
+/// same thing a guest program needs (ptrace, seccomp, and proot's loader starting a dynamically
+/// linked program) with nothing shipped for it.
+const SUPPORT_CHECK_PROGRAM: &str = "/system/bin/true";
+/// What older versions shipped and copied into the app's data for the check.
+const OLD_SUPPORT_CHECK_FILE: &str = "ld-linux-aarch64.so.1";
 
 /// Guest path (under `arch_fs_root()`) of the masked `/proc/cpuinfo`, see `masked_cpuinfo`.
 const MASKED_CPUINFO: &str = "proc/.cpuinfo";
@@ -152,21 +155,6 @@ pub struct ArchProcess {
 }
 
 impl ArchProcess {
-    fn ensure_support_probe_rootfs(android_app: &AndroidApp) -> Option<()> {
-        let context = get_application_context();
-        let probe_exec = context.data_dir.join(SUPPORT_CHECK_BINARY);
-
-        let asset_name = CString::new(SUPPORT_CHECK_BINARY).ok()?;
-        let mut asset = android_app.asset_manager().open(&asset_name)?;
-
-        let mut bytes = Vec::with_capacity(asset.length());
-        asset.read_to_end(&mut bytes).ok()?;
-        fs::write(&probe_exec, bytes).ok()?;
-        fs::set_permissions(&probe_exec, fs::Permissions::from_mode(0o755)).ok()?;
-
-        Some(())
-    }
-
     fn try_proot_probe(rootfs: &Path, guest_program: &str, args: &[&str]) -> bool {
         let context = get_application_context();
         let proot_loader = context.native_library_dir.join("libproot_loader.so");
@@ -206,18 +194,10 @@ impl ArchProcess {
             })
     }
 
-    pub fn is_supported(android_app: &AndroidApp) -> bool {
+    pub fn is_supported(_android_app: &AndroidApp) -> bool {
         let context = get_application_context();
-        let supported = if Self::ensure_support_probe_rootfs(android_app).is_some() {
-            Self::try_proot_probe(
-                &context.data_dir,
-                &format!("/{}", SUPPORT_CHECK_BINARY),
-                &["--help"],
-            )
-        } else {
-            log::info!("Support probe asset missing or could not be extracted");
-            false
-        };
+        let _ = fs::remove_file(context.data_dir.join(OLD_SUPPORT_CHECK_FILE));
+        let supported = Self::try_proot_probe(Path::new("/"), SUPPORT_CHECK_PROGRAM, &[]);
 
         if !supported {
             log::error!("⚡️ Device Unsupported");

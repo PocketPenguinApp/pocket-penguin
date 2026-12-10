@@ -1,6 +1,7 @@
 pub mod core {
     pub mod color;
     pub mod config;
+    pub mod linux_parts;
     pub mod restart;
     pub mod sleep;
 }
@@ -29,6 +30,7 @@ pub mod android {
     pub mod proot {
         pub mod launch;
         pub mod process;
+        pub mod parts;
         pub mod setup;
     }
     pub mod utils {

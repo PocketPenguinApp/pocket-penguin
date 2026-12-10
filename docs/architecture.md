@@ -56,6 +56,9 @@ The stages, in order:
 9. `setup_onboard_signal_fix` — wrap the on-screen keyboard around a proot `fstat` quirk.
 10. `setup_xfce_wayland` — write the Xfce/labwc session config and HiDPI scaling.
 11. `fix_xkb_symlink` — repoint an absolute xkb symlink to a relative one (it's resolved from NDK, not the chroot root).
+12. `setup_guest_overlay` — at every start: install the guest files shipped in the APK (scripts and configuration only), write `/etc/resolv.conf`, and download the Linux parts this version pins if the installed ones differ (`parts.rs`): `base` (GPU driver, shims, keyboard bridge) always, `steam` (gamescope, controller library) with "Include Steam". Each archive is checked against its sha256 before it is unpacked; a failure is logged and retried at the next start.
+
+Before any of this, the support check runs Android's `/system/bin/true` under proot: if proot can't start a program on this device, the app shows the unsupported page instead.
 
 The first stage is the heaviest and the most illustrative — note that it is one big retry loop: a corrupt download deletes the archive and starts over rather than failing the install.
 

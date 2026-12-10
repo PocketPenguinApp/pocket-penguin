@@ -82,11 +82,14 @@ public final class ConsentActivity extends Activity {
             note(list, "Linux is already installed on this phone. Pocket Penguin now asks before downloading anything "
                     + "beyond what the desktop needs.");
             note(list, "At each start, Pocket Penguin installs any desktop packages that are missing, from the Arch "
-                    + "Linux ARM package mirrors, outside F-Droid's checks.");
+                    + "Linux ARM package mirrors, and its own Linux programs (the GPU driver and helpers it builds "
+                    + "from its source code) from its F-Droid repository's website, outside F-Droid's checks.");
         } else {
             note(list, "The app doesn't contain Linux: it has to download it. \"Download and set up\" downloads the "
-                    + "Arch Linux ARM base system from GitHub, then the desktop and its programs from the Arch Linux "
-                    + "ARM package mirrors. It's a large download: Wi-Fi is best. This software comes from outside "
+                    + "Arch Linux ARM base system from GitHub, the desktop and its programs from the Arch Linux "
+                    + "ARM package mirrors, and Pocket Penguin's own Linux programs (the GPU driver and helpers it "
+                    + "builds from its source code) from its F-Droid repository's website. It's a large download: "
+                    + "Wi-Fi is best. This software comes from outside "
                     + "F-Droid and isn't checked by F-Droid.");
         }
 

@@ -2,7 +2,7 @@
 # Cross-builds the input method that opens the Android keyboard for KWin
 # (managed/usr/local/src/android-keyboard/) in Debian bullseye, as build-fakeinput.sh does: its glibc
 # 2.31 keeps the program loadable in newer guests. It links the guest's libwayland-client.
-#   usr/local/libexec/localdesktop-android-keyboard  aarch64
+#   usr/local/libexec/localdesktop-android-keyboard  aarch64, into guest/parts/base (see build-linux-parts.sh)
 # HOST_ARCH=1 builds it for this machine instead, into $OUT (default: the scratch dir printed), for
 # testing against a nested kwin_wayland.
 # Sources go in on stdin and the program comes back on stdout, as tar streams (no bind mount).
@@ -11,7 +11,7 @@ cd "$(dirname "$0")/managed/usr/local"
 if [ "${HOST_ARCH:-0}" = 1 ]; then
     cc=gcc arch=amd64 out=${OUT:-$(mktemp -d)}
 else
-    cc=aarch64-linux-gnu-gcc arch=arm64 out=libexec
+    cc=aarch64-linux-gnu-gcc arch=arm64 out=../../../parts/base/usr/local/libexec
 fi
 mkdir -p "$out"
 tar -C src/android-keyboard -c . | docker run --rm -i --platform linux/amd64 public.ecr.aws/docker/library/debian:bullseye sh -euc '

@@ -1,0 +1,5 @@
+# Linux-side parts the app downloads after consent: name, sha256, URL. Written by
+# guest/build-linux-parts.sh; the app is built with this file, so each version installs exactly
+# these archives. Old archives stay published for the app versions that pin them.
+base b18b7622792ca359128e2e9ef6ab7dd7984e9b509e4f766ae4ab2edad423e03d https://pocketpenguinapp.github.io/fdroid/linux-parts/linux-base-b18b7622792c.tar.xz
+steam 3bbadb10e52e2701e390dee96caec1f685e085874f108af1370a9b286a28e18e https://pocketpenguinapp.github.io/fdroid/linux-parts/linux-steam-3bbadb10e52e.tar.xz

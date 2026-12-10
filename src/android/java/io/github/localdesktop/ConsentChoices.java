@@ -69,7 +69,8 @@ final class ConsentChoices {
         heading(list, "Steam and x86 games");
         steam = toggle(list, "Include Steam");
         note(list, "Installs Valve's Steam client the first time Steam is opened, along with the FEX x86 emulator and "
-                + "the Steam runtimes that games need. Steam is proprietary software. Steam and FEX come from Valve and "
+                + "the Steam runtimes that games need, and downloads Pocket Penguin's gamescope and controller support. "
+                + "Steam is proprietary software. Steam and FEX come from Valve and "
                 + "DroidDeck and keep themselves up to date, outside F-Droid's checks. When off, Steam isn't installed "
                 + "or started.");
 

@@ -13,3 +13,5 @@ localdesktop.apk
 # Build outputs of patches/build-proot-android (build-patched.sh compiles from the sources)
 /patches/build-proot-android/build/talloc-*/bin/
 /patches/build-proot-android/packages/
+# Built Linux-side parts (guest/build-linux-parts.sh packs them; not in the repository)
+/guest/parts/

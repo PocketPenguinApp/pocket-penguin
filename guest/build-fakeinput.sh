@@ -3,6 +3,7 @@
 # (a stand-in for udev's netlink socket, linked into the same library) in Debian
 # bullseye, as DroidDeck's tools/build_local.sh does: its glibc 2.31 keeps the library loadable in newer
 # guests, and libstdc++ is linked in statically.
+# Into guest/parts/steam (see build-linux-parts.sh):
 #   usr/local/lib/libfakeinput.so                         aarch64, preloaded into the Steam client
 #   usr/local/lib/localdesktop-fex/x86_64/libfakeinput.so for x86 games under FEX
 # The sources go in on stdin (as a tar stream) and the libraries come back as a tar stream: no bind mount, which
@@ -29,4 +30,4 @@ tar -C src -c fakeinput_steam.cpp udevmon.c | docker run --rm -i --platform linu
     g++ $flags -o /out/lib/localdesktop-fex/x86_64/libfakeinput.so /tmp/src/fakeinput_steam.cpp \
         /tmp/udevmon-x86_64.o -ldl >&2
     strip --strip-unneeded /out/lib/localdesktop-fex/x86_64/libfakeinput.so
-    tar -C /out -c lib' | tar -x --no-same-owner
+    tar -C /out -c lib' | { mkdir -p ../../../parts/steam/usr/local && tar -x --no-same-owner -C ../../../parts/steam/usr/local; }

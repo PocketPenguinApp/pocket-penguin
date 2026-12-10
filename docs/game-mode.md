@@ -12,7 +12,7 @@ reference throughout.
 | `localdesktop-steam --gamemode` | same | Steam with `-gamepadui -steamdeck -steamos3`; `--shutdown`, `--restart`, `--desktop` for the other cases. |
 | `localdesktop-steam-compat` | same | Run by `localdesktop-steam` before each client start: maps every Linux game without an arm64 build to "Linux x86 (FEX)" (`localdesktop-fex`) in config.vdf, keeping any tool the user picked. Tests: `guest/tools/steam-compat-test.py`. |
 | `steamos-session-select` | same | What the Deck UI runs for "Switch to Desktop": shuts Steam down, so gamescope ends. Untested. |
-| gamescope 3.16.29 | guest/pkgbuilds/gamescope, shipped as a package in guest/blobs/packages | Arch's packaging, DroidDeck's 19 patches, and ours (0123: Steam's own screen follows the window; 0124: a game at the native size follows it too; 0200: a nested backend needs no DRM primary node). |
+| gamescope 3.16.29 | guest/pkgbuilds/gamescope, downloaded with the Steam part (guest/build-linux-parts.sh) | Arch's packaging, DroidDeck's 19 patches, and ours (0123: Steam's own screen follows the window; 0124: a game at the native size follows it too; 0200: a nested backend needs no DRM primary node). |
 | Turnip render-node patch | patches/mesa/0001, guest/build-turnip.sh | Turnip on KGSL reports the bound `/dev/dri/renderD0` through `VK_EXT_physical_device_drm`. |
 
 ## Why each part is there
