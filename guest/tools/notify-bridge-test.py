@@ -154,8 +154,8 @@ def tests(server, path):
     app.send(type="post", key="k1", app="Mail", title="A <new> message", body="x & y")
     check("an Android notification shows on Linux", wait_for(lambda: any(n["app"] == "Mail" for n in server.shown.values())))
     aid, shown = next((i, n) for i, n in server.shown.items() if n["app"] == "Mail")
-    check("escaped, never expiring, clickable, marked as ours",
-          shown["title"] == "A &lt;new&gt; message" and shown["body"] == "x &amp; y" and shown["timeout"] == 0
+    check("escaped, with the server's timeout, clickable, marked as ours",
+          shown["title"] == "A &lt;new&gt; message" and shown["body"] == "x &amp; y" and shown["timeout"] == -1
           and "default" in shown["actions"] and "x-localdesktop-origin" in shown["hints"], shown)
     check("it isn't echoed back to Android", app.recv(0.4) is None)
     app.send(type="post", key="k1", app="Mail", title="Updated", body="")
@@ -170,6 +170,16 @@ def tests(server, path):
     app.send(type="remove", key="k2")
     check("removed on Android: closed on Linux", wait_for(lambda: aid not in server.shown))
     check("no cancel comes back for that", app.recv(0.4) is None)
+    app.send(type="post", key="k4", app="News", title="First", body="")
+    assert wait_for(lambda: any(n["app"] == "News" for n in server.shown.values()))
+    aid = next(i for i, n in server.shown.items() if n["app"] == "News")
+    server.expires(aid)
+    check("a banner timing out on Linux leaves it on Android", app.recv(0.4) is None)
+    app.send(type="post", key="k4", app="News", title="Second", body="")
+    check("after timing out, Android's update still replaces it",
+          wait_for(lambda: server.shown.get(aid, {}).get("title") == "Second"))
+    app.send(type="remove", key="k4")
+    check("after timing out, removal on Android still closes it", wait_for(lambda: aid not in server.shown))
 
     # Untrusted input.
     app.raw(b"not json\n[1,2]\n{\"type\": \"post\"}\n{\"type\": \"post\", \"key\": 1, \"app\": 2, \"title\": 3, \"body\": 4}\n"

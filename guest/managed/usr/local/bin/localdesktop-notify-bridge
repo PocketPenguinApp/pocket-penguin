@@ -163,8 +163,13 @@ class Bridge:
 
     def on_closed(self, _bus, _sender, _path, _interface, _signal, parameters):
         notification_id, reason = parameters.unpack()
-        key = self.android_keys.pop(notification_id, None)
+        key = self.android_keys.get(notification_id)
         if key is not None:
+            # A banner that timed out is still in the desktop's list: keep the link, so Android's
+            # updates replace it and Android's removal closes it.
+            if reason == REASON_EXPIRED:
+                return
+            del self.android_keys[notification_id]
             del self.android_ids[key]
             # Only the user's dismissal reaches Android: anything else just ended the copy here.
             if reason == REASON_DISMISSED:
@@ -210,7 +215,10 @@ class Bridge:
                 html.escape(body[:MAX_BODY], quote=False),
                 ["default", "Open"],
                 hints,
-                0,
+                # The server's own timeout: the banner moves to the notification list like any
+                # other. 0 (never expire) made Plasma keep a persistent banner up, which at times
+                # couldn't be swiped away.
+                -1,
             ),
         )
         notification_id = self.call("Notify", parameters, GLib.VariantType("(u)")).unpack()[0]
