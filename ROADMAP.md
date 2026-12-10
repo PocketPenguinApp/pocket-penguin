@@ -47,7 +47,9 @@ One list of everything open, in order; the sections below hold the details.
    (rustup + NDK + patched xbuild, no Docker), tested with fdroidserver locally; (e) reproducible
    builds so F-Droid ships the APK with our signature (users can move between our repository
    and F-Droid without losing their Linux install); (f) merge request to fdroiddata (needs the
-   owner's GitLab account). Anti-feature: NonFreeAdd (Steam). How-to: [docs/releasing.md](docs/releasing.md).
+   owner's GitLab account). Anti-feature: NonFreeAdd (Steam). Progress: (a) done 2026-12-10;
+   (b) done 2026-12-10: parts `base` and `steam` on the F-Droid site's linux-parts/,
+   stock packages from Arch's mirrors, support check uses Android's /system/bin/true. How-to: [docs/releasing.md](docs/releasing.md).
 4. **Wide-gamut, 10-bit and HDR displays** (4.6).
 5. **Desktop terminal and SSH shortcuts** (4.2).
 6. **Android keyboard text beyond ASCII** (2.0).
@@ -252,20 +254,10 @@ Open:
    `color-scheme` preference GTK 4 and portal-aware apps read, while the desktop runs.
 
 ## Backlog (parked: not in the queue, 2026-12-08)
-- **HDR mode: picture keeps its upright width after rotating to landscape (seen once, 0.1.1).**
-  Rotated from upright to landscape, the desktop kept the upright width and the rest of the
-  screen stayed black; it lasted, unlike a one-frame glitch. Didn't reproduce the next morning
-  (several rotations, buffers re-made at the new size within ~30 ms each time). Likely cause:
-  the HDR layer (`hdr_swapchain.rs`) is never told where to sit or how to stretch, so a buffer
-  from the old size shows unscaled at the top left over the window's black buffer until a frame
-  at the new size is presented; something kept that frame from coming (no redraw, a skipped
-  frame, or a stale window size). Seen alongside: very short (about one frame) glitches.
-  Fix when it can be reproduced: always stretch the layer over the window, and pre-rotate the
-  buffers to the screen's native orientation (in landscape today SurfaceFlinger composes the
-  layer on the GPU with ROT_90, CLIENT composition: costs battery, may explain the glitches);
-  add a rotation stress test checked through logs and dumpsys. While it's open: if it happens,
-  save `adb logcat -d` right away (the log rolls over within hours) and note the screen,
-  orientation and whether the desktop or Game Mode was in front.
+- **HDR mode in landscape: the layer is composed on the GPU.** SurfaceFlinger rotates the HDR
+  layer itself (ROT_90, CLIENT composition) when the screen isn't upright: costs battery and
+  may explain rare one-frame glitches. Fix: pre-rotate the layer's buffers to the screen's
+  native orientation. Check with `dumpsys SurfaceFlinger` in each orientation.
 - **Green or grayscale video frames in Chromium/Brave.** Worked around with
   `--disable-gpu-memory-buffer-video-frames`; the root cause is open. The notes give two tests:
   memory pressure, and a Chromium trace.
