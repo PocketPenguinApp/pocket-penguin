@@ -1,7 +1,7 @@
 //! The settings from "Additional settings in the app" in Android's App info (`SettingsActivity`), kept in
 //! the app's SharedPreferences: only what differs from the defaults is stored there.
 
-use crate::core::config::LocalConfig;
+use crate::core::config::{Choices, LinuxUpdates, LocalConfig};
 use jni::{
     objects::{JObject, JString, JValue},
     JNIEnv,
@@ -53,6 +53,15 @@ pub fn load(env: &mut JNIEnv, activity: &JObject) -> LocalConfig {
         if let Some(sleep_minutes) = get_string(env, &settings, "sleep_minutes")? {
             config.sleep_minutes = sleep_minutes;
         }
+        // The consent screen's answers (ConsentChoices.java). No defaults are stored for these:
+        // "Restore defaults" must not take back or give consent.
+        config.choices = Choices {
+            answered: get_boolean(env, &settings, "choices_answered", false)?,
+            linux_updates: LinuxUpdates::from_setting(
+                &get_string(env, &settings, "linux_updates")?.unwrap_or_default(),
+            ),
+            steam: get_boolean(env, &settings, "steam", false)?,
+        };
         Ok(config)
     })();
     result.unwrap_or_else(|error| {

@@ -3,7 +3,10 @@
 
     localdesktop-update check    sync a scratch copy of the package databases, count what's waiting
     localdesktop-update apply    full upgrade (pacman -Syu), with a progress bar in the desktop
-    localdesktop-update daemon   run by the session: check about once a day, notify when updates wait
+    localdesktop-update daemon   run by the session: what it does follows the user's choice in the
+                                 app (CHOICES_FILE, "updates="): off, it exits at once; manual, it
+                                 checks about once a day and notifies when updates wait; automatic,
+                                 it checks about once a day and installs what it finds
     localdesktop-update status   print the state file
 
 Arch has no security-only channel and doesn't support partial upgrades, so every update is a full
@@ -34,6 +37,9 @@ STATE_DIR = "/var/lib/localdesktop-update"
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
 LOCK_FILE = os.path.join(STATE_DIR, "lock")
 LOG_FILE = "/var/log/localdesktop-update.log"
+# The consent screen's answers, written by the app on every start (core::config::Choices).
+CHOICES_FILE = "/etc/localdesktop/choices"
+UPDATE_MODES = ("off", "manual", "automatic")
 PACMAN_CONF = "/etc/pacman.conf"
 MIRRORLIST = "/etc/pacman.d/mirrorlist"
 LOCAL_DB = "/var/lib/pacman/local"
@@ -397,7 +403,27 @@ def apply():
 
 # --- daemon ---
 
+def parse_update_mode(content):
+    """The "updates=" line of CHOICES_FILE; anything missing or unknown means off."""
+    for line in content.splitlines():
+        key, _, value = line.strip().partition("=")
+        if key == "updates":
+            return value.strip() if value.strip() in UPDATE_MODES else "off"
+    return "off"
+
+
+def update_mode():
+    try:
+        with open(CHOICES_FILE) as f:
+            return parse_update_mode(f.read())
+    except OSError:
+        return "off"
+
+
 def daemon():
+    if update_mode() == "off":
+        log("Linux updates are off in Pocket Penguin's settings: no checks")
+        return 0
     from gi.repository import GLib
     ui = desktop()
     if not ui:
@@ -419,7 +445,12 @@ def daemon():
             if pending is None:
                 GLib.timeout_add_seconds(RETRY_DELAY, tick)
                 return False
-            if pending:
+            mode = update_mode()
+            if pending and mode == "automatic":
+                # apply() takes the lock and shows its own progress; a second one waits it out.
+                shown["id"] = ui.notify("Installing Linux updates", summary(load_state()), shown["id"])
+                subprocess.Popen([sys.argv[0], "apply"], start_new_session=True)
+            elif pending and mode == "manual":
                 shown["id"] = ui.notify("Linux updates available", summary(load_state()),
                                         shown["id"], "Update now")
         GLib.timeout_add_seconds(RETRY_DELAY, tick)

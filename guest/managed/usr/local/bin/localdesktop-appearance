@@ -1,0 +1,75 @@
+#!/bin/sh
+# Light or dark for the desktop, as Pocket Penguin decides it from its "Appearance" setting
+# (follow Android, light or dark; Appearance.java). The app writes "light" or "dark" to FILE at
+# start, whenever Android switches, and when the setting changes.
+#
+#     localdesktop-appearance apply plasma|xfce   apply what FILE says, once
+#     localdesktop-appearance watch plasma|xfce   apply it, then again whenever FILE changes
+#
+# watch is started by the session (startplasmamobile-localdesktop, the Xfce session init). It
+# applies FILE at once, then reads it again every CHECK_EVERY seconds (30 minutes): a change
+# while the desktop runs shows at the next check or the next start. A missing or unknown value
+# changes nothing.
+FILE=/etc/localdesktop/appearance
+CHECK_EVERY=1800
+
+mode() {
+    case $(cat "$FILE" 2>/dev/null) in
+        light) echo light ;;
+        dark) echo dark ;;
+    esac
+}
+
+apply() {
+    session=$1 mode=$2
+    if [ "$mode" = dark ]; then
+        scheme=BreezeDark plasma_theme=breeze-dark gtk=Breeze-Dark icons=breeze-dark pref=prefer-dark
+    else
+        scheme=BreezeLight plasma_theme=breeze-light gtk=Breeze icons=breeze pref=default
+    fi
+    # GTK 4/libadwaita and portal-aware apps read the preference from GSettings.
+    gsettings set org.gnome.desktop.interface color-scheme "$pref" 2>/dev/null
+    gsettings set org.gnome.desktop.interface gtk-theme "$gtk" 2>/dev/null
+    case $session in
+        plasma)
+            plasma-apply-colorscheme "$scheme" >/dev/null 2>&1
+            plasma-apply-desktoptheme "$plasma_theme" >/dev/null 2>&1
+            kwriteconfig6 --file kdeglobals --group Icons --key Theme "$icons" 2>/dev/null
+            ;;
+        xfce)
+            # xfsettingsd may not be up yet at session start.
+            for _ in $(seq 1 100); do
+                xfconf-query -c xsettings -lv >/dev/null 2>&1 && break
+                sleep 0.2
+            done
+            setx() { xfconf-query -c xsettings -p "$1" -n -t string -s "$2" 2>/dev/null || xfconf-query -c xsettings -p "$1" -s "$2"; }
+            setx /Net/ThemeName "$gtk"
+            setx /Net/IconThemeName "$icons"
+            ;;
+    esac
+    echo "localdesktop-appearance: $mode ($session)" >&2
+}
+
+case ${1:-}:${2:-} in
+    apply:plasma|apply:xfce)
+        m=$(mode)
+        [ -n "$m" ] && apply "$2" "$m"
+        exit 0
+        ;;
+    watch:plasma|watch:xfce)
+        last=
+        # Not `while sleep`: a guest update replacing coreutils leaves no sleep for a moment.
+        while :; do
+            m=$(mode)
+            if [ -n "$m" ] && [ "$m" != "$last" ]; then
+                apply "$2" "$m"
+                last=$m
+            fi
+            sleep "$CHECK_EVERY" 2>/dev/null
+        done
+        ;;
+    *)
+        echo "usage: localdesktop-appearance apply|watch plasma|xfce" >&2
+        exit 2
+        ;;
+esac

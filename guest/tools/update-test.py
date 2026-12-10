@@ -4,7 +4,8 @@
     python3 guest/tools/update-test.py
 
 The pacman.conf rewrite (holds, mirror list), the fallback mirror list, `pacman -Qu` parsing, the
-progress bar's steps and telling a failed download from other failures.
+progress bar's steps, telling a failed download from other failures, and the update mode the
+user chose in the app.
 """
 import importlib.machinery
 import importlib.util
@@ -157,6 +158,22 @@ class DownloadFailed(unittest.TestCase):
         self.assertFalse(update.download_failed(None))
         self.assertFalse(update.download_failed("error: failed to commit transaction (conflicting files)"))
         self.assertFalse(update.download_failed("error: unable to lock database"))
+
+
+class UpdateMode(unittest.TestCase):
+    def test_modes(self):
+        header = "# Written by Pocket Penguin on every start from its settings; edits here are lost.\n"
+        for mode in ("off", "manual", "automatic"):
+            self.assertEqual(update.parse_update_mode(f"{header}updates={mode}\nsteam=0\n"), mode)
+
+    def test_missing_or_unknown_is_off(self):
+        self.assertEqual(update.parse_update_mode(""), "off")
+        self.assertEqual(update.parse_update_mode("steam=1\n"), "off")
+        self.assertEqual(update.parse_update_mode("updates=always\n"), "off")
+
+    def test_missing_file_is_off(self):
+        update.CHOICES_FILE = "/nonexistent/choices"
+        self.assertEqual(update.update_mode(), "off")
 
 
 if __name__ == "__main__":

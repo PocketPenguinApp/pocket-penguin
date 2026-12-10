@@ -31,6 +31,8 @@ if [ "${1:-}" = --channel ]; then
   echo "$steam_channel"
   exit 0
 fi
+# Pocket Penguin: downloads only with the user's OK on the consent screen (Steam and x86 games).
+localdesktop-allowed steam || exit 1
 manifest=steam_client_${steam_channel}_linuxarm64
 stamp=$steam_root/package/droiddeck-installed
 legacy_stamp=$steam_root/package/bannerlator-installed

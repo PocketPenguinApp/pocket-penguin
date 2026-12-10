@@ -15,7 +15,7 @@
 
 Local Desktop is an Android [`NativeActivity`](https://developer.android.com/ndk/reference/group/native-activity): there is no Java `main`, no `onCreate` we write. The NDK glue calls a single exported symbol, `android_main`, on a dedicated thread, and everything in this document hangs off that call.
 
-`android_main` does four things in order: wire up logging and crash reporting, capture the Android handles we need later, build the winit event loop, and hand control to it. The last two lines are the whole program in miniature — **Phase 1: Setup** decides *what* we are (installer or desktop), **Phase 2: Run** drives it forever.
+`android_main` does four things in order: wire up logging (to logcat only: the app reports nothing anywhere), capture the Android handles we need later, build the winit event loop, and hand control to it. The last two lines are the whole program in miniature — **Phase 1: Setup** decides *what* we are (installer or desktop), **Phase 2: Run** drives it forever.
 
 <!--snippet file=src/android/main.rs fn=android_main-->
 
@@ -129,12 +129,27 @@ Audio does not come from the guest. `pipewire_standalone_aaudio` runs PipeWire a
 - **Preferred:** have `prepare_wireplumber_share` write a `wireplumber.conf.d/` drop-in that disables `support.dbus` in the `main` profile. Nothing on the Android side needs a bus.
 - **Alternative:** once the guest session starts a session bus at a known path (for example under the guest `/tmp`), export `DBUS_SESSION_BUS_ADDRESS=unix:path=<ARCH_FS_ROOT>/tmp/…` from `apply_wireplumber_env`. `resumed` spawns WirePlumber right after `launch()`, so the two race and there is no guarantee the guest bus exists yet. This option needs explicit ordering or a WirePlumber restart, and is only worth it if portal integration is wanted.
 
+### Consent: what the app may download
+
+Pocket Penguin downloads nothing before the user answers the consent screen (`ConsentActivity`, in the settings process). While `choices_answered` is unset in the settings, `setup` returns the setup page without running any stage, and every resume brings the screen up (`utils::consent`). "Download and set up" (or "Continue" on an install from before the screen existed) stores the choices and restarts the desktop's process; "Not now" and Back close the app, which asks again next time. The two buttons are the same size, and every optional choice starts off.
+
+| Choice | Default | Where it's enforced |
+|---|---|---|
+| Linux itself (base system, desktop packages) | asked | `proot::setup` runs no stage before the answer |
+| Linux updates: off, manual, automatic | off | `localdesktop-update daemon` reads `updates=` |
+| Steam and x86 games (Steam client, FEX, Steam's runtimes) | off | `localdesktop-allowed steam` in `localdesktop-steam`, `localdesktop-steam-install` and `localdesktop-fex-update` |
+| Android notifications on the desktop | off | `NotificationBridgeService` disabled until turned on |
+
+The screen also asks for **Appearance**: follow Android (the default), light or dark. `Appearance` (Java) keeps the setting in `files/appearance` (read fresh by both processes; SharedPreferences are cached per process) and writes what it comes to, `light` or `dark`, to `/etc/localdesktop/appearance` in the guest: at session start, whenever Android's configuration changes (its dark theme), and when the setting changes. `localdesktop-appearance watch plasma|xfce`, started by each session, applies that file at once and reads it again every 30 minutes (a change while the desktop runs shows at the next check or the next start): Plasma's color scheme, Plasma theme and icon theme, or Xfce's GTK and icon themes, plus the GTK `color-scheme` and `gtk-theme` GSettings either way.
+
+The settings show the same choices (`ConsentChoices`). The desktop reads them at start (`utils::settings` → `core::config::Choices`) and writes `/etc/localdesktop/choices` in the guest before each session (`proot::launch`); a missing file allows nothing. "Restore defaults" in the settings doesn't touch them. This follows F-Droid's inclusion policy: no executable downloads without explicit, opt-in consent that is as easy to decline as to accept.
+
 ### Two-way notification bridge
 
 A notification raised on the Linux desktop shows up in Android's shade, an Android notification shows up on the desktop, and dismissing one on either side dismisses it on both. Freedesktop notifications live on the guest's D-Bus session bus inside proot, and Android's live in the app process outside it. They meet at a Unix socket in the guest's `/tmp`, which is a plain directory both sides can reach.
 
 - **Guest agent:** `/usr/local/bin/localdesktop-notify-bridge` starts inside each session's bus (Plasma's session script, Xfce's session init) and owns the socket, `/tmp/localdesktop-notify.sock`. Its header documents the messages, which are JSON, one per line. It watches `Notify` calls and their replies as a D-Bus *monitor*, so the desktop's own notification server keeps working, and it listens for `NotificationClosed` and `ActionInvoked`.
-- **Android side:** all in Java, with no native code. `NotificationBridge` connects to the socket, retrying while there's no session, and posts Linux notifications on a "Linux desktop" channel. `NotificationBridgeService`, a `NotificationListenerService`, sends Android's notifications to the desktop. The user grants it under Android's notification access, once asked by `NotificationAccessPrompt`; without it, only Linux to Android works.
+- **Android side:** all in Java, with no native code. `NotificationBridge` connects to the socket, retrying while there's no session, and posts Linux notifications on a "Linux desktop" channel. `NotificationBridgeService`, a `NotificationListenerService`, sends Android's notifications to the desktop. It ships disabled (`enabled: false` in manifest.yaml), so the app isn't even listed under Android's notification access until the user turns "Show Android notifications on the desktop" on, on the consent screen or in the settings (`ConsentChoices`); that enables the service and opens Android's page to grant access. Without it, only Linux to Android works.
 
 Which event does what:
 
@@ -172,7 +187,7 @@ Limits: while asleep, network connections can time out (an SSH session, Steam re
 
 The guest is Arch Linux ARM, which has no security-only channel and doesn't support partial upgrades, so every update is a full `pacman -Syu`. First setup runs one, and after that `/usr/local/bin/localdesktop-update` keeps the guest current:
 
-- `daemon` starts with each session (Plasma's session script, Xfce's session init). Ten minutes in, and then about once a day, it runs `check`. It skips the check while Game Mode runs. When updates are waiting, it posts a desktop notification, which the bridge also shows on Android. Tapping that notification on the desktop runs `apply`.
+- `daemon` starts with each session (Plasma's session script, Xfce's session init) and follows the user's choice under "Linux updates" (consent screen or settings, handed over as `updates=` in `/etc/localdesktop/choices`). **Off** (the default): it exits at once and nothing is checked. **Manual**: ten minutes in, and then about once a day, it runs `check`; when updates are waiting it posts a desktop notification, which the bridge also shows on Android, and tapping it on the desktop runs `apply`. **Automatic**: the same checks, and it runs `apply` itself when updates are waiting. Either way it skips the check while Game Mode runs.
 - `check` syncs a scratch copy of the package databases (`/var/lib/localdesktop-update/db`, next to the live local database), so a check never leaves the system half-updated. It records how many updates are waiting and which security-relevant packages are among them.
 - `apply` (also the "Update Linux" launcher entry) runs the full update with a progress bar, and refuses while Game Mode runs. Our gamescope stays held. The app's PipeWire hold is lifted for the run, as first setup does, and any hold of the user's own is kept. The mirror list for the run puts the user's servers first, then every other Arch Linux ARM mirror ranked by how fast it answers. pacman moves to the next server for a file that fails, so one stalled mirror (the `mirror.archlinuxarm.org` redirector, often) doesn't fail the update. A run that still fails while downloading is retried up to three times, and pacman's cache keeps what already arrived. Output goes to `/var/log/localdesktop-update.log`.
 

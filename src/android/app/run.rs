@@ -184,6 +184,14 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                     move |env, app| show_webview_popup(env, app, &url),
                     self.frontend.android_app.clone(),
                 );
+                // Until the consent screen is answered, the page only waits: bring the screen
+                // (back) up each time the app comes to the front.
+                if !get_application_context().local_config.choices.answered {
+                    run_in_jvm(
+                        crate::android::utils::consent::open,
+                        self.frontend.android_app.clone(),
+                    );
+                }
             }
             PolarBearBackend::Wayland(ref mut backend) => {
                 // Before anything is drawn: a sleeping guest's clients wouldn't answer.

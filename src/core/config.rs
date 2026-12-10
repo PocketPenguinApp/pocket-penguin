@@ -74,6 +74,66 @@ pub struct LocalConfig {
     pub input: InputConfig,
     /// "Sleep after (minutes)" from the settings, as typed: see `core::sleep::delay_from_setting`.
     pub sleep_minutes: String,
+    /// What the user allowed on the consent screen (`ConsentActivity`).
+    pub choices: Choices,
+}
+
+/// The user's answers on the consent screen: what Pocket Penguin may download beyond the app
+/// itself. Nothing is downloaded before `answered`. Kept in the settings (`ConsentChoices.java`)
+/// and handed to the guest as [`CHOICES_FILE`] on every start.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Choices {
+    /// The user chose "Download and set up": Linux itself may be downloaded and installed.
+    pub answered: bool,
+    pub linux_updates: LinuxUpdates,
+    /// Valve's Steam client and the x86 programs games need (FEX, Steam's runtimes).
+    pub steam: bool,
+}
+
+/// How the guest keeps Arch Linux up to date (`localdesktop-update daemon`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum LinuxUpdates {
+    /// No checks: the guest only updates when the user runs Update Linux.
+    #[default]
+    Off,
+    /// Check about once a day and say when updates wait; the user installs them.
+    Manual,
+    /// Check about once a day and install what is found.
+    Automatic,
+}
+
+impl LinuxUpdates {
+    /// The settings' value ("off", "manual", "automatic"); anything else is off.
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "manual" => Self::Manual,
+            "automatic" => Self::Automatic,
+            _ => Self::Off,
+        }
+    }
+
+    pub fn as_setting(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Manual => "manual",
+            Self::Automatic => "automatic",
+        }
+    }
+}
+
+/// The choices as the guest reads them, under the guest's root: rewritten on every start.
+pub const CHOICES_FILE: &str = "etc/localdesktop/choices";
+
+impl Choices {
+    /// [`CHOICES_FILE`]'s contents: `key=value` lines that shell scripts can grep.
+    pub fn guest_file(&self) -> String {
+        format!(
+            "# Written by Pocket Penguin on every start from its settings; edits here are lost.\n\
+             updates={}\nsteam={}\n",
+            self.linux_updates.as_setting(),
+            if self.steam { 1 } else { 0 }
+        )
+    }
 }
 
 impl Default for LocalConfig {
@@ -84,6 +144,7 @@ impl Default for LocalConfig {
             android_keyboard: true,
             input: InputConfig::default(),
             sleep_minutes: (crate::core::sleep::DEFAULT_DELAY.as_secs() / 60).to_string(),
+            choices: Choices::default(),
         }
     }
 }
@@ -297,6 +358,32 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn choices_default_to_nothing_allowed() {
+        let choices = Choices::default();
+        assert!(!choices.answered);
+        assert_eq!(choices.linux_updates, LinuxUpdates::Off);
+        assert!(!choices.steam);
+        assert!(choices.guest_file().ends_with("\nupdates=off\nsteam=0\n"));
+    }
+
+    #[test]
+    fn choices_guest_file() {
+        let choices = Choices { answered: true, linux_updates: LinuxUpdates::Automatic, steam: true };
+        let file = choices.guest_file();
+        let lines: Vec<&str> = file.lines().filter(|line| !line.starts_with('#')).collect();
+        assert_eq!(lines, ["updates=automatic", "steam=1"]);
+    }
+
+    #[test]
+    fn linux_updates_setting_round_trip() {
+        for mode in [LinuxUpdates::Off, LinuxUpdates::Manual, LinuxUpdates::Automatic] {
+            assert_eq!(LinuxUpdates::from_setting(mode.as_setting()), mode);
+        }
+        assert_eq!(LinuxUpdates::from_setting(""), LinuxUpdates::Off);
+        assert_eq!(LinuxUpdates::from_setting("bogus"), LinuxUpdates::Off);
+    }
 
     fn with_config_file(content: &str, f: impl Fn(String)) -> () {
         let dir = tempdir().unwrap();

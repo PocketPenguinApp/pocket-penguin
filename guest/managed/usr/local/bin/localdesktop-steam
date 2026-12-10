@@ -29,6 +29,8 @@ if [ -n "$restart$shutdown" ]; then
     fi
     [ -z "$shutdown" ] || exit 0
 fi
+# Steam downloads and updates itself from Valve: only with the user's OK (consent screen).
+localdesktop-allowed steam || exit 1
 localdesktop-steam-install || { echo "== Steam client install failed"; exit 1; }
 # Left behind by a killed client: .crash opens the update UI on its spinner, the htmlcache locks can
 # leave the UI blank (DroidDeck x86-64-steam-client.md).

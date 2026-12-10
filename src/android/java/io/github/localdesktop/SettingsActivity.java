@@ -1,14 +1,10 @@
 package io.github.localdesktop;
 
 import android.app.Activity;
-import android.app.ActivityManager;
-import android.content.Context;
-import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Process;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.View;
@@ -19,7 +15,6 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -46,6 +41,7 @@ public final class SettingsActivity extends Activity {
 
     private final Switch[] switches = new Switch[SWITCHES.length];
     private final EditText[] texts = new EditText[TEXTS.length];
+    private ConsentChoices choices;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -76,9 +72,8 @@ public final class SettingsActivity extends Activity {
         texts[4].setInputType(InputType.TYPE_CLASS_NUMBER);
         note(list, "When Pocket Penguin is in the background this long, Linux goes to sleep: every program pauses where it is and carries on when you come back. Nothing closes. Playing sound, a download or a package update keeps it awake, and the time counts from when they stop. 0 never sleeps.");
 
-        heading(list, "Linux updates");
-        note(list, updateStatus());
-        note(list, "Pocket Penguin checks for Arch Linux updates about once a day while the desktop runs, and a notification says when some are waiting. To install them, open Update Linux on the desktop, or tap the notification there.");
+        // Linux updates, Steam and Android notifications: the consent screen's choices.
+        choices = new ConsentChoices(this, list, updateStatus());
 
         heading(list, "Commands");
         note(list, "How Pocket Penguin checks for, installs and starts the desktop environment.");
@@ -166,6 +161,7 @@ public final class SettingsActivity extends Activity {
      * reaches settings nobody touched.
      */
     private void save() {
+        choices.save(false);
         SharedPreferences defaults = getSharedPreferences(DEFAULTS, MODE_PRIVATE);
         SharedPreferences.Editor editor = getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit();
         for (int i = 0; i < SWITCHES.length; i++) {
@@ -189,22 +185,7 @@ public final class SettingsActivity extends Activity {
 
     /** Ends the desktop's process, which takes its Linux processes with it, and starts it again. */
     private void restartDesktop() {
-        ActivityManager manager = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-        if (manager.getRunningAppProcesses() != null) {
-            for (ActivityManager.RunningAppProcessInfo info : manager.getRunningAppProcesses()) {
-                if (info.processName.equals(getPackageName())) {
-                    Process.killProcess(info.pid);
-                }
-            }
-        }
-        Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
-        if (launch == null) {
-            Toast.makeText(this, "Open Pocket Penguin to apply the changes.", Toast.LENGTH_LONG).show();
-            return;
-        }
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-        startActivity(launch);
-        finish();
+        ConsentChoices.restartDesktop(this);
     }
 
     /**

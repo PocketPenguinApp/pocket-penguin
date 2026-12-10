@@ -35,6 +35,7 @@ pub mod android {
         pub mod application_context;
         pub mod fullscreen_immersive;
         pub mod ndk;
+        pub mod consent;
         pub mod settings;
         pub mod webview;
     }

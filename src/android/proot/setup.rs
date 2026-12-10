@@ -896,6 +896,7 @@ xfconf-query -c xfce4-panel -p /panels/panel-2/autohide-behavior -s 0 2>/dev/nul
 /usr/local/bin/localdesktop-fonts &
 /usr/local/bin/localdesktop-notify-bridge &
 /usr/local/bin/localdesktop-update daemon &
+/usr/local/bin/localdesktop-appearance watch xfce &
 
 # Xfce opens links through its own preferred browser, not mimeapps.list, and ships Firefox as the
 # default. Brave may be installed later, so check each session; an existing file is the user's choice.
@@ -1486,6 +1487,18 @@ pub fn setup(android_app: AndroidApp) -> PolarBearBackend {
             progress,
             error: ErrorVariant::Unsupported,
         });
+    }
+
+    // Nothing is downloaded before the user has answered the consent screen, which the page
+    // brings up (`run.rs`, `consent::open`); answering restarts the app.
+    if !get_application_context().local_config.choices.answered {
+        log::info!("Waiting for the user's choices before setting anything up");
+        sender
+            .send(SetupMessage::Progress(
+                "Waiting for your choices: what Pocket Penguin may download".to_string(),
+            ))
+            .unwrap_or(());
+        return PolarBearBackend::WebView(WebviewBackend::build(receiver, progress));
     }
 
     let options = SetupOptions {

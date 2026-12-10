@@ -1,6 +1,8 @@
 #!/bin/bash
 # Installs the pinned FEX build into /usr/local (sha256-checked, rolled back if it does not load). From DroidDeck
-# 4f58230a tools/linuxfs/overlay/usr/local/bin/droiddeck-fex-update (GPL-3.0), unchanged.
+# 4f58230a tools/linuxfs/overlay/usr/local/bin/droiddeck-fex-update (GPL-3.0); one change: the consent check below.
+# Pocket Penguin: downloads only with the user's OK on the consent screen (Steam and x86 games).
+localdesktop-allowed steam || exit 1
 FEX_TAG=fex-2610-r5
 FEX_SHA256=0fc1ca2ba13817ad70d1ea157119a75c9c02446b57d166e6d676cce0807c19c4
 FEX_URL=https://github.com/Droid-Deck/DroidDeck-Components/releases/download/$FEX_TAG/fex.tzst

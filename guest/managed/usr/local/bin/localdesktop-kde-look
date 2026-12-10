@@ -9,15 +9,13 @@ for _ in $(seq 1 50); do
 done
 
 setx() { xfconf-query -c xsettings -p "$1" -n -t "$2" -s "$3" 2>/dev/null || xfconf-query -c xsettings -p "$1" -s "$3"; }
-setx /Net/ThemeName string Breeze-Dark
-setx /Net/IconThemeName string breeze-dark
+# Light or dark (and the GTK and icon themes with it) follow Pocket Penguin's Appearance
+# setting: see localdesktop-appearance.
+localdesktop-appearance apply xfce
 setx /Gtk/CursorThemeName string breeze_cursors
 setx /Gtk/CursorThemeSize int 24
 setx /Gtk/FontName string "Noto Sans 10"
 setx /Gtk/MonospaceFontName string "Hack 10"
-# GTK4/libadwaita and portal-aware apps read the dark preference from GSettings, not xsettings.
-gsettings set org.gnome.desktop.interface color-scheme prefer-dark 2>/dev/null
-gsettings set org.gnome.desktop.interface gtk-theme Breeze-Dark 2>/dev/null
 
 # The dock's "intelligent" autohide needs window geometry labwc doesn't expose, so it never
 # hides and never reserves space; windows end up underneath it. Keep it shown with a strut.

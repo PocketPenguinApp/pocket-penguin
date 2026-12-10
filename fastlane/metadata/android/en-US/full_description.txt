@@ -14,4 +14,6 @@
 
 <p><b>Credit:</b> Pocket Penguin is a community fork of <a href="https://github.com/localdesktop/localdesktop.github.io">Local Desktop</a>, and all credit for the original app goes to the Local Desktop developers. Source code and changes of this fork: <a href="https://github.com/PocketPenguinApp/pocket-penguin">github.com/PocketPenguinApp/pocket-penguin</a>. Pocket Penguin isn't endorsed by or affiliated with the Local Desktop project.</p>
 
-<p><b>Non-free add-ons:</b> Steam and most games are proprietary software that the app can download and run in Linux; the app itself is free software under the GPL-3.0.</p>
+<p><b>You choose what it downloads:</b> the app doesn't contain Linux, so it has to download it (Arch Linux ARM, from outside F-Droid). Nothing is downloaded until you agree on the first screen, where you also choose Linux updates (off, manual or automatic), whether Steam may be installed, and whether Android notifications show on the desktop. Everything optional starts off. The app has no crash reporting or analytics.</p>
+
+<p><b>Non-free add-ons:</b> Steam and most games are proprietary software that the app can download and run in Linux, only if you allow it; the app itself is free software under the GPL-3.0.</p>

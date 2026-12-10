@@ -38,6 +38,13 @@ android:
                 - android.intent.action.APPLICATION_PREFERENCES
               categories:
                 - android.intent.category.DEFAULT
+        # The consent screen: what Pocket Penguin may download, asked before anything is
+        # (ConsentActivity.java). In the settings process: answering restarts the desktop's.
+        - name: io.github.localdesktop.ConsentActivity
+          label: "Pocket Penguin"
+          process: ":settings"
+          theme: "@android:style/Theme.DeviceDefault.Settings"
+          exported: false
       services:
         - name: io.github.localdesktop.SessionService
           exported: false
@@ -45,9 +52,12 @@ android:
           properties:
             - name: android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE
               value: "Keeps the user's Linux desktop session and its programs running while the app is in the background"
+        # Off until the user turns it on (ConsentChoices.java): until then Pocket Penguin isn't in
+        # Android's notification access list at all.
         - name: io.github.localdesktop.NotificationBridgeService
           permission: android.permission.BIND_NOTIFICATION_LISTENER_SERVICE
           label: "Notifications on the Linux desktop"
+          enabled: false
           exported: true
           intent_filters:
             - actions:

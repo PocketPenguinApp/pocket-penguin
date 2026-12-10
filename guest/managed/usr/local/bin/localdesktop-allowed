@@ -1,0 +1,17 @@
+#!/bin/sh
+# Whether the user allowed a download from outside the app on Pocket Penguin's consent screen:
+#     localdesktop-allowed steam
+# exits 0 if /etc/localdesktop/choices (written by the app on every start) says steam=1. Otherwise
+# it says so in a desktop notification and on stderr, and exits 1. A missing file allows nothing.
+choices=/etc/localdesktop/choices
+case ${1:-} in
+    steam) what="Steam and x86 games" switch="Include Steam"
+           why="Steam, the FEX x86 emulator and Steam's runtimes are downloaded from Valve and DroidDeck, outside F-Droid's checks." ;;
+    *) echo "usage: localdesktop-allowed steam" >&2; exit 2 ;;
+esac
+grep -qx "$1=1" "$choices" 2>/dev/null && exit 0
+msg="$why To include it, turn on \"$switch\" in Pocket Penguin's settings (Android: App info > Pocket Penguin > Additional settings in the app), then restart Pocket Penguin."
+echo "localdesktop-allowed: $what is off. $msg" >&2
+command -v notify-send >/dev/null &&
+    notify-send -a "Pocket Penguin" -i dialog-information "$what is off" "$msg" 2>/dev/null
+exit 1

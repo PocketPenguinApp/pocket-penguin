@@ -1,7 +1,9 @@
 use super::process::ArchProcess;
 use crate::android::accessibility::{event_loop_proxy, AppUserEvent};
 use crate::android::utils::application_context::get_application_context;
+use crate::core::config::{arch_fs_root, Choices, CHOICES_FILE};
 use std::fs;
+use std::path::Path;
 use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -50,6 +52,7 @@ pub fn launch() {
         .run();
 
         let local_config = get_application_context().local_config;
+        write_choices(&local_config.choices);
         let username = local_config.user.username;
 
         let started = Instant::now();
@@ -74,6 +77,24 @@ pub fn launch() {
             });
         }
     });
+}
+
+/// Hand the consent screen's answers to the guest's scripts (`localdesktop-update`,
+/// `localdesktop-steam`, `localdesktop-fex-update`), replacing what an earlier start wrote.
+fn write_choices(choices: &Choices) {
+    let path = Path::new(arch_fs_root()).join(CHOICES_FILE);
+    let result = path
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::write(&path, choices.guest_file()));
+    match result {
+        Ok(()) => log::info!(
+            "Choices: Linux updates {}, Steam {}",
+            choices.linux_updates.as_setting(),
+            if choices.steam { "allowed" } else { "off" }
+        ),
+        Err(error) => log::warn!("Failed to write {}: {error}", path.display()),
+    }
 }
 
 /// Guest programs can outlive a killed session, orphaned and sometimes spinning. Everything under

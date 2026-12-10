@@ -49,7 +49,8 @@ public final class SessionService extends Service {
                 watchNetwork(activity);
                 NotificationBridge.start(activity);
                 ControllerMotion.start(activity);
-                NotificationAccessPrompt.showIfNeeded(activity);
+                Appearance.watch(activity);
+                ConsentChoices.reconnectNotificationBridge(activity);
                 if (Build.VERSION.SDK_INT >= 33
                         && activity.checkSelfPermission(NOTIFICATIONS_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
                     activity.requestPermissions(new String[] {NOTIFICATIONS_PERMISSION}, 0);
