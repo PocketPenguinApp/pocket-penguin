@@ -10,3 +10,6 @@ localdesktop.apk
 /assets/guest-overlay.tar
 /assets/turnip-kgsl.tar.xz
 /.localdesktop/
+# Build outputs of patches/build-proot-android (build-patched.sh compiles from the sources)
+/patches/build-proot-android/build/talloc-*/bin/
+/patches/build-proot-android/packages/
