@@ -49,7 +49,10 @@ One list of everything open, in order; the sections below hold the details.
    and F-Droid without losing their Linux install); (f) merge request to fdroiddata (needs the
    owner's GitLab account). Anti-feature: NonFreeAdd (Steam). Progress: (a) done 2026-12-10;
    (b) done 2026-12-10: parts `base` and `steam` on the F-Droid site's linux-parts/,
-   stock packages from Arch's mirrors, support check uses Android's /system/bin/true. How-to: [docs/releasing.md](docs/releasing.md).
+   stock packages from Arch's mirrors, support check uses Android's /system/bin/true. (c) done 2026-12-11 (sound tested
+   on the phone): `make audio-stack` builds glib, PipeWire, WirePlumber and the AAudio sink from source,
+   reproducibly (replaces the Termux copies); proot already built from source; the APK's dex is
+   compiled by Gradle. How-to: [docs/releasing.md](docs/releasing.md).
 4. **Wide-gamut, 10-bit and HDR displays** (4.6).
 5. **Desktop terminal and SSH shortcuts** (4.2).
 6. **Android keyboard text beyond ASCII** (2.0).

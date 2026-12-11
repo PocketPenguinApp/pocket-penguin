@@ -1,0 +1,14 @@
+Android has no gettext library: build without one (tools/audio-stack/include/libintl.h
+passes messages through untranslated).
+
+--- a/meson.build
++++ b/meson.build
+@@ -72,7 +72,7 @@
+ pipewire_dep = dependency('libpipewire-0.3', version: '>= 1.0.2')
+ mathlib = cc.find_library('m')
+ threads_dep = dependency('threads')
+-libintl_dep = dependency('intl')
++libintl_dep = dependency('intl', required : false)
+ 
+ if build_modules
+   system_lua = get_option('system-lua')

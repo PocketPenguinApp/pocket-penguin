@@ -5,10 +5,8 @@
 # Usage:
 #   ANDROID_NDK_HOME=... PIPEWIRE_PREFIX=... ./scripts/build-pipewire-aaudio-sink.sh
 #
-# PIPEWIRE_PREFIX must be an Android/Termux sysroot containing libpipewire-0.3
-# plus the PipeWire and SPA headers. The default build API is 30 to match the
-# bundled Termux PipeWire binary; override API only if your sysroot has a
-# different Android API floor.
+# PIPEWIRE_PREFIX holds the PipeWire libraries and headers to link against: the audio stack
+# tools/audio-stack/build.sh builds (it runs this script itself). API 30 matches it.
 #
 # The output filename uses `.so` because Android reliably extracts native
 # libraries from the APK. It is still an executable, following the existing
@@ -48,7 +46,10 @@ TARGET_SHOUT="$(echo "$TARGET_SNAKE" | tr '[:lower:]' '[:upper:]')"
 export "CARGO_TARGET_${TARGET_SHOUT}_LINKER=$CC"
 # Android 15+ 16 KB page devices; the Rust target still defaults to 4 KB.
 # scripts/check_elf_alignment.sh verifies the result.
-export "CARGO_TARGET_${TARGET_SHOUT}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
+# The paths of this checkout and of cargo's crate cache are left out, so the file is the same
+# wherever it's built.
+CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+export "CARGO_TARGET_${TARGET_SHOUT}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--build-id=none --remap-path-prefix=$ROOT=. --remap-path-prefix=$CARGO_HOME_DIR=/cargo"
 export "CC_${TARGET_SNAKE}=$CC"
 export "AR_${TARGET_SNAKE}=$TOOLCHAIN/bin/llvm-ar"
 export BINDGEN_EXTRA_CLANG_ARGS="--target=${TARGET}${API} --sysroot=$TOOLCHAIN/sysroot ${BINDGEN_EXTRA_CLANG_ARGS:-}"

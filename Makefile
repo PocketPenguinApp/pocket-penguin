@@ -19,3 +19,12 @@ build: install-xbuild guest-overlay
 
 build-docker: guest-overlay .signing/debug.keystore
 	DOCKER_BUILDKIT=1 docker build --target artifact --output type=local,dest=./target .
+
+# The Android-side audio stack (glib, PipeWire, WirePlumber, the AAudio sink), built from
+# source into assets/ (see tools/audio-stack/build.sh). Sources are cached in target/audio-stack.
+audio-stack:
+	docker build -q -t pocket-penguin-audio-stack tools/audio-stack
+	mkdir -p target/audio-stack
+	docker run --rm --user "$$(id -u):$$(id -g)" --security-opt label=disable \
+		-v "$(CURDIR):/repo" -w /repo pocket-penguin-audio-stack \
+		bash tools/audio-stack/build.sh /repo/target/audio-stack
