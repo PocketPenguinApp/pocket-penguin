@@ -27,12 +27,20 @@ mkdir -m 700 "$work/k"
 cp "$dir/release.jks" "$work/k/"
 ( umask 077
   if [ -n "${PP_PASS_CMD:-}" ]; then
-    # Retried: a password manager's network fetch can fail now and then.
+    # Retried: a password manager's network fetch can fail now and then. Only the output of a
+    # successful run is used: a failing command (e.g. a password manager that is logged out)
+    # can still print text, which must never be taken for the password.
     for try in 1 2 3; do
-      sh -c "$PP_PASS_CMD" 2>/dev/null | head -n 1 > "$work/k/password"
-      [ -s "$work/k/password" ] && break
+      if sh -c "$PP_PASS_CMD" > "$work/k/fetched" 2> "$work/k/err"; then
+        head -n 1 "$work/k/fetched" > "$work/k/password"
+        [ -s "$work/k/password" ] && break
+      else
+        : > "$work/k/password"
+        echo "Password command failed: $(tail -n 1 "$work/k/err")" >&2
+      fi
       echo "Password fetch failed (try $try of 3)" >&2; sleep 2
     done
+    rm -f "$work/k/fetched" "$work/k/err"
   elif [ -r "$dir/password" ]; then
     cp "$dir/password" "$work/k/password"
   else

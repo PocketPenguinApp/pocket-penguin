@@ -17,8 +17,15 @@ build: install-xbuild guest-overlay
 			-alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 \
 			-validity 10000 && chmod 644 /s/debug.keystore'
 
+# Builds in its own BuildKit container, which may use at most half of this machine's memory
+# (read when the builder is created): a release build links the whole app with LTO, and
+# without a limit it can take all of the memory and freeze the computer.
 build-docker: guest-overlay .signing/debug.keystore
-	DOCKER_BUILDKIT=1 docker build --target artifact --output type=local,dest=./target .
+	docker buildx inspect pocket-penguin >/dev/null 2>&1 || { \
+		mem=$$(awk '/^MemTotal:/ {print int($$2 / 2)}' /proc/meminfo)k; \
+		docker buildx create --name pocket-penguin --driver docker-container \
+			--driver-opt memory=$$mem --driver-opt memory-swap=$$mem >/dev/null; }
+	docker buildx build --builder pocket-penguin --target artifact --output type=local,dest=./target .
 
 # The Android-side audio stack (glib, PipeWire, WirePlumber, the AAudio sink), built from
 # source into assets/ (see tools/audio-stack/build.sh). Sources are cached in target/audio-stack.
