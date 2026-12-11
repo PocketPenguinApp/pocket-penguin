@@ -26,6 +26,13 @@ static GRADLE_PROPERTIES: &[u8] = include_bytes!("./gradle.properties");
 static SETTINGS_GRADLE: &[u8] = include_bytes!("./settings.gradle");
 static IC_LAUNCHER: &[u8] = include_bytes!("./ic_launcher.xml");
 
+/// The Gradle version the project is built with, named in gradle/wrapper/gradle-wrapper.properties.
+/// No wrapper script is generated: `gradle` is run from PATH. F-Droid's `gradle` (gradlew-fdroid)
+/// reads this file to choose the same version, so builds there and here match (without it, it
+/// picks one from the Android Gradle plugin's version). Keep it equal to the Gradle in the
+/// repository's Dockerfile.
+const GRADLE_VERSION: &str = "8.14.2";
+
 
 fn copy_dir_contents(src: &Path, dst: &Path) -> Result<()> {
     if !src.exists() {
@@ -110,6 +117,14 @@ pub fn build(env: &BuildEnv, libraries: Vec<(Target, PathBuf)>, out: &Path) -> R
     }
     std::fs::create_dir_all(&assets)?;
     std::fs::write(gradle.join("build.gradle"), BUILD_GRADLE)?;
+    let wrapper = gradle.join("gradle").join("wrapper");
+    std::fs::create_dir_all(&wrapper)?;
+    std::fs::write(
+        wrapper.join("gradle-wrapper.properties"),
+        format!(
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-{GRADLE_VERSION}-bin.zip\n"
+        ),
+    )?;
     // On Android hosts (e.g. Termux), AGP bundles an x86_64 Linux aapt2 that cannot
     // run on ARM64. If a native aapt2 is available in PATH, override the bundled one.
     let mut gradle_props = GRADLE_PROPERTIES.to_vec();

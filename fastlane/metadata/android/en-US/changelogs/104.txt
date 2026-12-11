@@ -1,0 +1,1 @@
+Pocket Penguin is now built exactly the way F-Droid builds it, to get ready for F-Droid's main catalogue. Once it is there, F-Droid's copy will be the very same file with the same signature as ours, so you can switch between them without reinstalling, which would remove your Linux install.

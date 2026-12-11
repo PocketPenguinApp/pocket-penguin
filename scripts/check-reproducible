@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Checks that F-Droid's build of this source gives our signed APK: runs `fdroid build` with the
+# F-Droid recipe (fdroid/metadata/io.github.pocketpenguinapp.yml) in F-Droid's build server image,
+# as F-Droid's servers do, with the recipe's Binaries: pointed at SIGNED.apk. fdroid then copies
+# our signature onto its own build and accepts it only if the result verifies, i.e. if both APKs
+# are the same apart from the signature. Run it before publishing a release.
+#
+#   scripts/check-reproducible SIGNED.apk [REF]
+#
+# REF is the git commit or tag to build (default: the recipe's commit:). The working tree is
+# used with REF=--working-tree (its changes as one temporary commit; nothing is changed here).
+# Work files and the NDK are kept in target/fdroid-check (several GB; on disk, not in /tmp).
+# Needs podman. The container may use at most half of this machine's memory.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+app=io.github.pocketpenguinapp
+image=${PP_FDROID_BUILDSERVER:-registry.gitlab.com/fdroid/fdroidserver:buildserver}
+signed=$(cd "$(dirname "${1:?usage: scripts/check-reproducible SIGNED.apk [REF]}")" && pwd)/$(basename "$1")
+ref=${2:-}
+W="$ROOT/target/fdroid-check"
+mkdir -p "$W/data/metadata" "$W/data/srclibs" "$W/ndk" "$W/binaries"
+podman unshare rm -rf "$W/data/build" "$W/data/tmp" "$W/data/unsigned" "$W/data/repo" "$W/data/logs" "$W/src"
+
+# The source F-Droid would fetch: the repository at REF (or the working tree as one commit).
+git clone -q --no-hardlinks "$ROOT" "$W/src"
+if [ "$ref" = --working-tree ]; then
+    git -C "$ROOT" diff HEAD --binary | git -C "$W/src" apply --index
+    git -C "$ROOT" ls-files --others --exclude-standard -z | tar -C "$ROOT" --null -cf - -T - | tar -C "$W/src" -xf -
+    git -C "$W/src" add -A
+    git -C "$W/src" -c user.name=check -c user.email=check@localhost commit -q -m "working tree" --allow-empty
+    ref=$(git -C "$W/src" rev-parse HEAD)
+fi
+
+# The recipe, as F-Droid has it, but with the source and Binaries: local.
+recipe="$W/src/fdroid/metadata/$app.yml"
+[ -n "$ref" ] || ref=$(sed -n 's/^ *commit: //p' "$recipe" | head -1)
+vc=$(sed -n 's/^[ -]*versionCode: *//p' "$recipe" | head -1)
+version=$(sed -n 's/^[ -]*versionName: *//p' "$recipe" | head -1)
+[ -n "$vc" ] && [ -n "$version" ] || { echo "No versionName/versionCode in $recipe" >&2; exit 1; }
+sed -e 's|^Repo: .*|Repo: /src|' -e "s|^\( *\)commit: .*|\1commit: $ref|" \
+    -e "s|^Binaries: .*|Binaries: https://127.0.0.1:8735/pocket-penguin-%v.apk|" \
+    "$recipe" > "$W/data/metadata/$app.yml"
+printf 'RepoType: git\nRepo: https://github.com/rust-lang/rustup.git\n' > "$W/data/srclibs/rustup.yml"
+printf 'sdk_path: /opt/android-sdk\n' > "$W/data/config.yml"; chmod 600 "$W/data/config.yml"
+rm -f "$W/binaries/"*.apk; cp "$signed" "$W/binaries/pocket-penguin-$version.apk"
+echo "Checking $(basename "$signed") against F-Droid's build of $ref ($version, $vc)"
+
+mem=$(awk '/^MemTotal:/ {print int($2 / 2)}' /proc/meminfo)k
+podman run --rm --memory "$mem" --memory-swap "$mem" -e APP="$app:$vc" \
+    -v "$W/data:/data:Z" -v "$W/src:/src:Z" -v "$W/ndk:/opt/android-sdk/ndk:Z" -v "$W/binaries:/binaries:Z,ro" \
+    -w /data "$image" bash -c '
+set -e
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends python3-venv git >/dev/null
+# The recipe'"'"'s sudo: packages (fdroid build runs sudo: only on its own build servers)
+apt-get install -y -qq --no-install-recommends $(sed -n "/apt-get install -y/,/^ *output:/p" /data/metadata/*.yml |
+    sed "s/.*--no-install-recommends//; /output:/d") >/dev/null 2>&1
+python3 -m venv /opt/fd && /opt/fd/bin/pip install -q "git+https://gitlab.com/fdroid/fdroidserver.git"
+export PATH=/opt/fd/bin:$PATH
+git config --global --add safe.directory "*"
+# fdroid downloads Binaries: over HTTPS only: serve the APK with a certificate made for this run.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
+    -keyout /tmp/key.pem -out /tmp/cert.pem 2>/dev/null
+export REQUESTS_CA_BUNDLE=/tmp/cert.pem
+python3 -c "
+import http.server, ssl, functools
+h = functools.partial(http.server.SimpleHTTPRequestHandler, directory=\"/binaries\")
+s = http.server.HTTPServer((\"127.0.0.1\", 8735), h)
+c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(\"/tmp/cert.pem\", \"/tmp/key.pem\")
+s.socket = c.wrap_socket(s.socket, server_side=True); s.serve_forever()" >/dev/null 2>&1 &
+sleep 1
+fdroid install_ndk "$APP"
+fdroid build -v --no-tarball "$APP"
+' > "$W/build.log" 2>&1 || true
+
+if grep -q "compared built binary to supplied reference binary successfully" "$W/build.log" &&
+    grep -q "supplied reference binary has allowed signer" "$W/build.log" &&
+    ! grep -q "build failed" "$W/build.log"; then
+    echo "REPRODUCIBLE: F-Droid's build matches $(basename "$signed"), signed with an allowed key"
+    echo "(log: $W/build.log)"
+    exit 0
+fi
+grep -E "ERROR|compared built binary|reference binary|^[-+] |differ" "$W/build.log" | grep -v DEBUG | head -40
+echo "NOT REPRODUCIBLE (or the build failed): see $W/build.log"
+exit 1

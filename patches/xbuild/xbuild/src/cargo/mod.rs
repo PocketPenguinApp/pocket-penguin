@@ -281,14 +281,36 @@ impl CargoBuild {
         for features in features {
             cmd.arg("--features").arg(features);
         }
-        Ok(Self {
+        let mut build = Self {
             cmd,
             target,
             triple,
             c_flags: Default::default(),
             cxx_flags: Default::default(),
             rust_flags: Default::default(),
-        })
+        };
+        build.remap_build_paths(root_dir);
+        Ok(build)
+    }
+
+    /// Leaves the build's own paths out of the output (panic locations, C debug info): the
+    /// project becomes `.` and cargo's home `/cargo`. Then the same sources give the same files
+    /// wherever they are built, e.g. here and on F-Droid's build servers, which rebuild the APK
+    /// and compare it with the published one.
+    fn remap_build_paths(&mut self, root_dir: &Path) {
+        let cargo_home = std::env::var_os("CARGO_HOME")
+            .map(PathBuf::from)
+            .or_else(|| dirs::home_dir().map(|home| home.join(".cargo")));
+        let root = dunce::canonicalize(root_dir).unwrap_or_else(|_| root_dir.to_path_buf());
+        let mut maps = vec![(root, ".")];
+        if let Some(home) = cargo_home {
+            maps.push((dunce::canonicalize(&home).unwrap_or(home), "/cargo"));
+        }
+        for (from, to) in maps {
+            self.rust_flags
+                .push_str(&format!("--remap-path-prefix={}={} ", from.display(), to));
+            self.add_cflag(&format!("-ffile-prefix-map={}={}", from.display(), to));
+        }
     }
 
     pub fn use_android_ndk(&mut self, path: &Path, sdk_version: u32) -> Result<()> {

@@ -35,7 +35,13 @@ Each release also gets `fastlane/metadata/android/en-US/changelogs/<version_code
 
 ## Builds
 
-`make build-docker` produces two APKs:
+`make build-docker` builds in F-Droid's own build server image, set up as the F-Droid recipe
+(`fdroid/metadata/io.github.pocketpenguinapp.yml`) sets it up: the same packages, NDK r27c, Rust
+from `rust-toolchain.toml`, Gradle as named by xbuild (`gradle/wrapper/gradle-wrapper.properties`),
+and build paths left out of the output. So a release APK built here is byte for byte the one F-Droid
+builds from the same commit, apart from the signature: F-Droid then publishes ours (reproducible
+builds), and users can move between F-Droid and our builds without reinstalling. Keep the
+Dockerfile and the recipe in step. It produces two APKs:
 
 | APK | Path under `target/x/release/android/gradle/app/build/outputs/apk/` | Use |
 |---|---|---|
@@ -65,20 +71,26 @@ update can ever be published under this app ID again.**
 
 ## Release checklist
 
-1. Raise `version_name` and `version_code` in `manifest.yaml`; write the changelog file. If a Linux
+1. Raise `version_name` and `version_code` in `manifest.yaml`; write the changelog file. In the
+   F-Droid recipe (`fdroid/metadata/io.github.pocketpenguinapp.yml`) set `versionName`,
+   `versionCode`, `commit: pp-v<version>`, `CurrentVersion` and `CurrentVersionCode`. If a Linux
    part changed (`guest/parts/`), run `guest/build-linux-parts.sh`, commit the new
    `guest/linux-parts.lock` and run `scripts/publish-linux-parts` before building: the app
    downloads exactly the archives the lock file names.
-2. `make build-docker BUILD_ID=pp-<version>`; sign both APKs. Run `scripts/check-page-size` on the
-   release APK: a library aligned to less than 16 KB makes Android show a compatibility dialog at
-   every launch (0.1.0 had one: proot's loader).
-3. Install the **release** APK on a device and check it starts (setup page, proot, session). Then
+2. `make build-docker BUILD_ID=pp-<version>` (exactly this ID: the recipe builds with the same one,
+   and it is in the APK); sign both APKs. Run `scripts/check-page-size` on the release APK: a
+   library aligned to less than 16 KB makes Android show a compatibility dialog at every launch
+   (0.1.0 had one: proot's loader).
+3. `scripts/check-reproducible <signed release APK> --working-tree`: F-Droid's own build and check,
+   run here. It must say REPRODUCIBLE; otherwise F-Droid will refuse the release.
+4. Install the **release** APK on a device and check it starts (setup page, proot, session). Then
    put the debug APK back if you need the device tools (same key and version: `adb install -r`).
-4. Commit, tag `pp-v<version>` (e.g. `pp-v0.1.0`), push the tag. Not `v<version>`: upstream's
+5. Commit, tag `pp-v<version>` (e.g. `pp-v0.1.0`), push the tag. Not `v<version>`: upstream's
    tags `v0.1.0` to `v3.x` already use those names, and a clone that fetches both repos would clash.
-5. Create the GitHub release for the tag and attach the signed release APK as
-   `pocket-penguin-<version>.apk`.
-6. Publish the F-Droid repository: `scripts/publish-fdroid-repo` (below).
+6. Create the GitHub release for the tag and attach the signed release APK as
+   `pocket-penguin-<version>.apk`. F-Droid downloads it from there (the recipe's `Binaries:`) to
+   compare with its build, so the release must exist before F-Droid builds the tag.
+7. Publish the F-Droid repository: `scripts/publish-fdroid-repo` (below).
 
 ## The F-Droid repository
 

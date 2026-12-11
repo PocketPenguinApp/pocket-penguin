@@ -21,9 +21,9 @@ Repo: https://github.com/PocketPenguinApp/pocket-penguin.git
 # sink), the guest files (guest/build-overlay.sh), and the app with the patched xbuild, linked
 # against this NDK. The committed copies of the native libraries are deleted first.
 Builds:
-  - versionName: 0.1.3
-    versionCode: 103
-    commit: pp-v0.1.3
+  - versionName: 0.1.4
+    versionCode: 104
+    commit: pp-v0.1.4
     sudo:
       - apt-get update
       - apt-get install -y --no-install-recommends bison build-essential bzip2 curl gawk git libclang-dev
@@ -44,7 +44,13 @@ Builds:
       - x build --release --platform android --arch arm64 --format apk
     ndk: r27c
 
+# Reproducible builds: F-Droid compares its build with our signed APK from the GitHub release and,
+# if they match, publishes ours (users can then move between F-Droid and our builds without
+# reinstalling, which would delete their Linux install).
+Binaries: https://github.com/PocketPenguinApp/pocket-penguin/releases/download/pp-v%v/pocket-penguin-%v.apk
+AllowedAPKSigningKeys: c09ded4c87846cda7d8a4b816c5749f9da938cd49f1e37beee473caedf2d48e0
+
 AutoUpdateMode: None
 UpdateCheckMode: Tags ^pp-v.*$
-CurrentVersion: 0.1.3
-CurrentVersionCode: 103
+CurrentVersion: 0.1.4
+CurrentVersionCode: 104
