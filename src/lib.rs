@@ -1,6 +1,7 @@
 pub mod core {
     pub mod color;
     pub mod config;
+    pub mod guest_tidy;
     pub mod linux_parts;
     pub mod restart;
     pub mod sleep;

@@ -1,0 +1,13 @@
+# Keeps only the installed version of each package in pacman's cache, after every transaction.
+# See /usr/local/libexec/localdesktop-cache-trim.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Removing old package versions from the cache...
+When = PostTransaction
+Exec = /usr/local/libexec/localdesktop-cache-trim

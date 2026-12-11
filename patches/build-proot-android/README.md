@@ -32,8 +32,10 @@ gets sockets for them, so every Node or Electron child process aborted at startu
 And in `src/extension/fake_id0/helper_functions.c` and `unlink.c`: the meta file for a path
 with a trailing slash (`dir/`) goes next to the directory, not inside it as
 `.proot-meta-file..meta`, and `rmdir` removes the meta files left in a directory that holds
-nothing else. The app runs PRoot with `-H`, which hides meta files from directory listings
-(or `makepkg` packs them and fails), so a program that empties a directory can't see them.
+nothing else. The app used to run PRoot with `-H`, which hides meta files from directory
+listings (or `makepkg` packs them and fails), so a program that empties a directory can't see
+them. With `fake_id0-identity-only` (below) `--root-id` writes no meta files and ignores old ones,
+so the app dropped `-H` and deletes the old files once at setup (`tidy_guest_files`).
 
 See https://github.com/green-green-avk/proot for more info.
 

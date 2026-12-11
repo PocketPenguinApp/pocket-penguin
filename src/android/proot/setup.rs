@@ -12,9 +12,12 @@ use crate::{
             touch_slop_px,
         },
     },
-    core::config::{
+    core::{
+        config::{
         arch_fs_root, CommandConfig, ARCH_FS_ARCHIVE, DOCS_HOME_URL, PIPEWIRE_GUEST_RUNTIME_DIR,
         PULSE_GUEST_SERVER,
+        },
+        guest_tidy,
     },
 };
 use pathdiff::diff_paths;
@@ -1418,9 +1421,7 @@ fn remove_stale_proot_tmp_dirs() {
         let Some(pid) = rest.split('-').next().filter(|pid| pid.parse::<u32>().is_ok()) else {
             continue;
         };
-        let alive = fs::read(format!("/proc/{pid}/cmdline"))
-            .is_ok_and(|cmdline| String::from_utf8_lossy(&cmdline).contains("libproot"));
-        if !alive && fs::remove_dir_all(entry.path()).is_ok() {
+        if !is_proot(pid) && fs::remove_dir_all(entry.path()).is_ok() {
             removed += 1;
         }
     }
@@ -1429,8 +1430,80 @@ fn remove_stale_proot_tmp_dirs() {
     }
 }
 
+/// Whether a proot of this app is running: `pid`'s command line names the app's libproot.
+fn is_proot(pid: &str) -> bool {
+    fs::read(format!("/proc/{pid}/cmdline"))
+        .is_ok_and(|cmdline| String::from_utf8_lossy(&cmdline).contains("libproot"))
+}
+
+/// Empties the guest's /tmp (also its /dev/shm, bound to it) at app start, as a restart empties
+/// /tmp on any Linux. Here it lives on disk and was never emptied, so programs' leftovers piled up
+/// (Steam's shared memory, hundreds of MB). Nothing in it is meant to outlive a session: the app
+/// writes its own files there (output size, sockets) after this. Skipped if a proot of this app
+/// survived from an earlier start, whose programs may still use their files.
+fn clear_guest_tmp() {
+    let surviving = fs::read_dir("/proc").map_or(false, |entries| {
+        entries.flatten().any(|entry| is_proot(&entry.file_name().to_string_lossy()))
+    });
+    if surviving {
+        log::info!("Keeping the guest's /tmp: a proot from an earlier start is still running");
+        return;
+    }
+    let removed = guest_tidy::empty_dir(&Path::new(arch_fs_root()).join("tmp"));
+    if removed > 0 {
+        log::info!("Emptied the guest's /tmp ({removed} entries)");
+    }
+}
+
+/// Stamp of the one-time removal of PRoot's meta files.
+const PROOT_META_STAMP: &str = "etc/localdesktop/proot-meta-removed";
+
+/// Before pacman runs: removes the `.proot-meta-file.*` files older PRoot builds left next to
+/// files (once; see `guest_tidy::remove_proot_meta_files`), then any empty entry in pacman's
+/// installed-package database, which they caused (every start; cheap).
+fn tidy_guest_files(options: &SetupOptions) -> StageOutput {
+    let fs_root = Path::new(arch_fs_root());
+    let local_db = fs_root.join("var/lib/pacman/local");
+    let stamp = fs_root.join(PROOT_META_STAMP);
+    if stamp.exists() {
+        repair_pacman_db(&local_db);
+        return None;
+    }
+    let sender = options.mpsc_sender.clone();
+    Some(thread::spawn(move || {
+        sender
+            .send(SetupMessage::Progress(
+                "Tidying up Linux files (only this once)...".to_string(),
+            ))
+            .unwrap_or(());
+        let fs_root = Path::new(arch_fs_root());
+        let started = std::time::Instant::now();
+        let removed = guest_tidy::remove_proot_meta_files(fs_root);
+        log::info!(
+            "Removed {removed} old PRoot meta files in {} ms",
+            started.elapsed().as_millis()
+        );
+        repair_pacman_db(&local_db);
+        let stamp = fs_root.join(PROOT_META_STAMP);
+        if let Some(parent) = stamp.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Err(error) = fs::write(&stamp, "") {
+            log::warn!("Failed to write {}: {error}", stamp.display());
+        }
+    }))
+}
+
+fn repair_pacman_db(local_db: &Path) {
+    let removed = guest_tidy::remove_empty_pacman_entries(local_db);
+    if !removed.is_empty() {
+        log::info!("Removed empty pacman database entries: {}", removed.join(", "));
+    }
+}
+
 pub fn setup(android_app: AndroidApp) -> PolarBearBackend {
     remove_stale_proot_tmp_dirs();
+    clear_guest_tmp();
     let (sender, receiver) = mpsc::channel();
     let progress = Arc::new(Mutex::new(0));
 
@@ -1468,6 +1541,7 @@ pub fn setup(android_app: AndroidApp) -> PolarBearBackend {
 
     let stages: Vec<SetupStage> = vec![
         Box::new(setup_arch_fs),                // Step 1. Setup Arch FS (extract)
+        Box::new(tidy_guest_files), // Step 1b. Remove PRoot's old meta files (once) and empty pacman entries
         Box::new(simulate_linux_sysdata_stage), // Step 2. Simulate Linux system data
         Box::new(install_dependencies),         // Step 3. Install dependencies
         Box::new(setup_machine_id),             // Step 4. Seed /etc/machine-id for D-Bus clients

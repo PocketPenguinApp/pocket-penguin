@@ -1,0 +1,29 @@
+#!/bin/sh
+# Deletes the packages in pacman's cache that aren't the installed version: pacman keeps every
+# version it ever downloaded, which on a phone grew to gigabytes. What's installed stays, so it can
+# be reinstalled without downloading. Run by the pacman hook localdesktop-cache-trim.hook after
+# every transaction; partial downloads (*.part) of an update that failed are kept for its retry.
+# PACMAN_DB and PACMAN_CACHE override the paths (guest/tools/cache-trim-test.sh).
+set -u
+db=${PACMAN_DB:-$(pacman-conf DBPath 2>/dev/null || echo /var/lib/pacman/)}
+local_db=${db%/}/local
+[ -d "$local_db" ] || exit 0
+caches=${PACMAN_CACHE:-$(pacman-conf CacheDir 2>/dev/null || echo /var/cache/pacman/pkg/)}
+removed=0
+for cache in $caches; do
+    for file in "${cache%/}"/*.pkg.tar.*; do
+        case $file in *.part | *.sig) continue ;; esac
+        [ -f "$file" ] || continue
+        # name-version-release-arch.pkg.tar.zst -> name-version-release, the installed entry's name.
+        entry=${file##*/}
+        entry=${entry%.pkg.tar.*}
+        entry=${entry%-*}
+        [ -d "$local_db/$entry" ] && continue
+        rm -f -- "$file" "$file.sig" && removed=$((removed + 1))
+    done
+    for sig in "${cache%/}"/*.pkg.tar.*.sig; do
+        [ -f "$sig" ] && [ ! -e "${sig%.sig}" ] && rm -f -- "$sig"
+    done
+done
+[ "$removed" -gt 0 ] && echo "Removed $removed old packages from pacman's cache"
+exit 0

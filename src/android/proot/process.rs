@@ -224,10 +224,11 @@ impl ArchProcess {
             .arg("--link2symlink")
             .arg("--sysvipc")
             .arg("--kill-on-exit")
+            // In our PRoot (identity mode, patches/build-proot-android) --root-id fakes the ids
+            // only: it keeps no `.proot-meta-file.*` files any more, so -H, which hid them from
+            // directory listings, is gone too. Hidden, the old ones kept pacman from removing
+            // directories; setup removes them (`tidy_guest_files`).
             .arg("--root-id")
-            // --root-id keeps fake owners and modes in `.proot-meta-file.*` files next to each
-            // file. -H hides them from directory listings, or makepkg packs them and fails.
-            .arg("-H")
             .arg("--bind=/dev")
             .arg("--bind=/proc")
             .arg("--bind=/sys")

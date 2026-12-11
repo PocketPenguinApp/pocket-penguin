@@ -50,7 +50,7 @@ PRoot itself is vendored from [termux/proot](https://github.com/termux/proot) (c
 - **Built for API 23**, so PRoot reads the guest's memory with `process_vm_readv` instead of a fallback that doesn't work on every kernel. This fixed "Device Unsupported" on some phones ([#331](https://github.com/localdesktop/localdesktop.github.io/pull/331)).
 - **`chmod` on the app's own files** bound into the guest is let through, so a script written there can be made executable ([#347](https://github.com/localdesktop/localdesktop.github.io/pull/347)).
 - **`fstat` on sockets** gets the real answer. Node checks its standard streams with `fstat`, and a child process gets sockets for them, so every Node or Electron child process used to abort at startup ([#353](https://github.com/localdesktop/localdesktop.github.io/pull/353)).
-- **Meta files for paths with a trailing slash.** `--root-id` keeps fake owners and modes in `.proot-meta-file.*` files. For `dir/`, it used to write one inside the directory instead of next to it, where nothing removed it. And when a directory holds nothing but meta files, they are removed with it, since `-H` hides them from the program that empties the directory.
+- **Meta files for paths with a trailing slash.** `--root-id` keeps fake owners and modes in `.proot-meta-file.*` files. For `dir/`, it used to write one inside the directory instead of next to it, where nothing removed it. And when a directory holds nothing but meta files, they are removed with it, since `-H` hid them from the program that empties the directory. (The app no longer uses `-H` or keeps meta files: in identity mode `--root-id` writes none, and setup deletes the old ones once.)
 
 ## build-mesa
 
