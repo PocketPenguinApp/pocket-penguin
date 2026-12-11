@@ -38,7 +38,11 @@ chmod 700 "$work"
 mkdir -p "$work/ws/repo/icons" "$work/ws/metadata/$app/en-US" "$work/keys"
 cp "$HERE/fdroid/config.yml" "$work/ws/config.yml"
 chmod 600 "$work/ws/config.yml"
-cp "$HERE/fdroid/metadata/$app.yml" "$work/ws/metadata/"
+# Without the Builds: recipe (it is for F-Droid's main catalogue, which builds from source): this
+# repository only carries our signed APKs, and with Builds: present fdroid would archive every
+# APK whose versionCode the recipe doesn't list, leaving only the newest.
+awk '/^Builds:/ {skip = 1; next} skip && /^[^ #-]/ {skip = 0} !skip' \
+    "$HERE/fdroid/metadata/$app.yml" > "$work/ws/metadata/$app.yml"
 cp -r "$HERE/fastlane/metadata/android/en-US/." "$work/ws/metadata/$app/en-US/"
 # fdroidserver reads repo_icon next to config.yml and copies it into repo/icons itself.
 cp "$HERE/assets/icon.png" "$work/ws/icon.png"
@@ -68,10 +72,19 @@ ls -1 "$work/ws/repo"/*.apk | sed 's|.*/|   |'
 # Password: from a command, else a prompt. Written only into the private work dir.
 ( umask 077
   if [ -n "${FDROID_PASS_CMD:-}" ]; then
+    # Only a successful run's output is used: a failing command (e.g. a logged-out password
+    # manager) can still print text, which must never be taken for the password.
     for try in 1 2 3; do
-      sh -c "$FDROID_PASS_CMD" 2>/dev/null | head -n 1 > "$work/keys/pass"
-      [ -s "$work/keys/pass" ] && break; sleep 2
+      if sh -c "$FDROID_PASS_CMD" > "$work/keys/fetched" 2> "$work/keys/err"; then
+        head -n 1 "$work/keys/fetched" > "$work/keys/pass"
+        [ -s "$work/keys/pass" ] && break
+      else
+        : > "$work/keys/pass"
+        echo "Password command failed: $(tail -n 1 "$work/keys/err")" >&2
+      fi
+      sleep 2
     done
+    rm -f "$work/keys/fetched" "$work/keys/err"
   else
     printf "F-Droid repository key password: " >&2
     stty -echo < /dev/tty; IFS= read -r pw < /dev/tty; stty echo < /dev/tty; echo >&2
