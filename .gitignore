@@ -15,3 +15,4 @@ localdesktop.apk
 /patches/build-proot-android/packages/
 # Built Linux-side parts (guest/build-linux-parts.sh packs them; not in the repository)
 /guest/parts/
+__pycache__/

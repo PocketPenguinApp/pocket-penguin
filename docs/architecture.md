@@ -123,7 +123,7 @@ The other half of the product is input. Android delivers events to winit; `windo
 
 <!--snippet file=src/android/app/run.rs fn=window_event-->
 
-Audio does not come from the guest. `pipewire_standalone_aaudio` runs PipeWire and WirePlumber as *Android-side* processes, outside proot, from libraries in the APK's `nativeLibraryDir` (built from source with `make audio-stack`). It talks to the device through AAudio and publishes its sockets (including PipeWire-Pulse at `/tmp/pulse/native`) into the guest's `/tmp`, so guest clients find them through the `PIPEWIRE_RUNTIME_DIR` and `PULSE_SERVER` exported by the launch command. Every daemon's environment is assembled in one place:
+Audio does not come from the guest. `pipewire_standalone_aaudio` runs PipeWire and WirePlumber as *Android-side* processes, outside proot, from libraries in the APK's `nativeLibraryDir` (built from source with `make native-libs`). It talks to the device through AAudio and publishes its sockets (including PipeWire-Pulse at `/tmp/pulse/native`) into the guest's `/tmp`, so guest clients find them through the `PIPEWIRE_RUNTIME_DIR` and `PULSE_SERVER` exported by the launch command. Every daemon's environment is assembled in one place:
 
 <!--snippet file=src/android/backend/pipewire_standalone_aaudio.rs fn=apply_wireplumber_env-->
 

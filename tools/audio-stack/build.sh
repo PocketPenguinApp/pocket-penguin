@@ -9,7 +9,8 @@
 # (glib-compile-resources, glib-mkenums, glib-genmarshal). Sources are downloaded and checked
 # against the pinned sha256 below; meson's subprojects (pcre2, libffi, Lua) come from the
 # pinned wraps the projects ship. Then the AAudio sink is built with cargo (SKIP_SINK=1 to
-# skip it). `make audio-stack` runs it all in a container (tools/audio-stack/Dockerfile).
+# skip it). `make native-libs` runs it, with the other native libraries, in a container
+# (tools/audio-stack/Dockerfile).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -1,5 +1,5 @@
 The Android-side audio stack in this folder is built from source by tools/audio-stack/build.sh
-(`make audio-stack`): glib 2.84.4, PipeWire 1.4.9 and WirePlumber 0.5.13, cross-compiled with
+(`make native-libs`): glib 2.84.4, PipeWire 1.4.9 and WirePlumber 0.5.13, cross-compiled with
 the Android NDK r27c for API 30, plus the AAudio sink (src/bin/localdesktop_pipewire_aaudio_sink.rs).
 pcre2, libffi and Lua are linked in statically; zlib and iconv are Android's own. The build is
 reproducible: the same sources give the same files wherever they are built.

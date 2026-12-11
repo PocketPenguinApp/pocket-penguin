@@ -294,10 +294,22 @@ impl CargoBuild {
     pub fn use_android_ndk(&mut self, path: &Path, sdk_version: u32) -> Result<()> {
         let path = dunce::canonicalize(path)?;
         let ndk_triple = self.target.ndk_triple();
-        self.cfg_tool(Tool::Cc, "clang");
-        self.cfg_tool(Tool::Cxx, "clang++");
-        self.cfg_tool(Tool::Ar, "llvm-ar");
-        self.cfg_tool(Tool::Linker, "clang");
+        // An official NDK's sysroot (toolchains/llvm/prebuilt/<host>/sysroot) has its own
+        // clang, llvm-ar and lld next to it, in ../bin: use those, which match the sysroot (and
+        // are the only compilers on F-Droid's build servers). xbuild's own prebuilt sysroot comes
+        // without tools, so then the host's clang is used, from PATH.
+        let ndk_bin = path
+            .parent()
+            .map(|p| p.join("bin"))
+            .filter(|bin| path.ends_with("sysroot") && bin.join("clang").is_file());
+        let tool = |name: &str| match &ndk_bin {
+            Some(bin) => bin.join(name),
+            None => std::path::PathBuf::from(name),
+        };
+        self.cfg_tool(Tool::Cc, tool("clang"));
+        self.cfg_tool(Tool::Cxx, tool("clang++"));
+        self.cfg_tool(Tool::Ar, tool("llvm-ar"));
+        self.cfg_tool(Tool::Linker, tool("clang"));
         self.set_sysroot(&path);
         self.add_cxxflag("-stdlib=libc++");
         let lib_dir = path.join("usr").join("lib").join(ndk_triple);

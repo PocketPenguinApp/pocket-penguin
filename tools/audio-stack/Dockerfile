@@ -4,7 +4,7 @@ FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
         gcc libc6-dev libglib2.0-dev-bin meson ninja-build pkg-config patchelf python3 \
         python3-packaging xz-utils bzip2 unzip git ca-certificates curl patch file binutils \
-        libclang-dev \
+        libclang-dev bison gawk make \
     && rm -rf /var/lib/apt/lists/*
 ARG NDK=android-ndk-r27c
 ARG NDK_SHA256=59c2f6dc96743b5daf5d1626684640b20a6bd2b1d85b13156b90333741bad5cc

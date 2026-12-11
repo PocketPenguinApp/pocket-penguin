@@ -105,9 +105,10 @@ with AI assistance, which applies to this fork.
 
 F-Droid's main catalogue (the long-term goal) builds every app from source on its own servers, so every
 binary the APK ships needs a build from source. Each has one in this repository: proot
-(`patches/build-proot-android`), libxkbcommon (`patches/build-libxkbcommon`), and the audio stack
-(`make audio-stack`: glib, PipeWire, WirePlumber and the AAudio sink, reproducible; see
-`tools/audio-stack/build.sh`). The Java code is compiled by Gradle in every build; the prebuilt
+(`patches/build-proot-android`), libxkbcommon (`tools/xkbcommon/build.sh`), and the audio stack
+(glib, PipeWire, WirePlumber and the AAudio sink, reproducible; `tools/audio-stack/build.sh`).
+`scripts/build-native-libs` runs all three without a container, as F-Droid's recipe does;
+`make native-libs` runs it in one. The Java code is compiled by Gradle in every build; the prebuilt
 `src/android/dex/classes.dex` serves only the on-device builder (`src/bin/build_apk.rs`), so a
 recipe can delete it before building. The Linux-side programs (Turnip, the shims, gamescope, the controller library)
 are no longer in the APK: they are downloads after consent (`guest/build-linux-parts.sh`). Steam support would carry the

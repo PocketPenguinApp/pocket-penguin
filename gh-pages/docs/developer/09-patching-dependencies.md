@@ -40,7 +40,7 @@ The first version of the patched code can be found [here](https://github.com/loc
 
 Both Smithay and winit are wired in with `[patch.crates-io]` in `Cargo.toml`.
 
-## build-proot-android & build-libxkbcommon
+## build-proot-android
 
 The patched code and configurations are intended to make cross-compilation work, since these repositories were originally created to build binaries for the host architecture. **Local Desktop does not intend to merge these changes back upstream, as the original repositories are not designed for cross-compilation**.
 

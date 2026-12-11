@@ -11,18 +11,20 @@ use std::process::Command;
 ///
 /// Any libraries in `provided_libs` will be treated as available, without
 /// being emitted. Any other library not in `search_paths` or `provided_libs`
-/// will result in an error.
+/// will result in an error. `readobj` is the `llvm-readobj` to run: a path, or a name looked up
+/// in `PATH`.
 pub fn list_needed_libs_recursively(
     lib: &Path,
     search_paths: &[&Path],
     provided_libs: &HashSet<OsString>,
+    readobj: &Path,
 ) -> Result<(HashSet<PathBuf>, bool)> {
     let mut to_copy = HashSet::new();
     let mut needs_cpp_shared = false;
 
     let mut artifacts = vec![lib.to_path_buf()];
     while let Some(artifact) = artifacts.pop() {
-        for need in list_needed_libs(&artifact).with_context(|| {
+        for need in list_needed_libs(&artifact, readobj).with_context(|| {
             format!(
                 "Unable to read needed libraries from `{}`",
                 artifact.display()
@@ -52,8 +54,8 @@ pub fn list_needed_libs_recursively(
 }
 
 /// List all required shared libraries as per the dynamic section
-fn list_needed_libs(library_path: &Path) -> Result<HashSet<String>> {
-    let mut readelf = Command::new("llvm-readobj");
+fn list_needed_libs(library_path: &Path, readobj: &Path) -> Result<HashSet<String>> {
+    let mut readelf = Command::new(readobj);
     let readelf = readelf.arg("--needed-libs").arg(library_path);
     let output = readelf
         .output()

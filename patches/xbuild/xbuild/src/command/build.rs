@@ -5,6 +5,7 @@ use crate::{BuildEnv, Format, Opt, Platform};
 use anyhow::{ensure, Context, Result};
 use apk::Apk;
 use appbundle::AppBundle;
+#[cfg(feature = "appimage")]
 use appimage::AppImage;
 use msix::Msix;
 use std::collections::HashSet;
@@ -45,6 +46,11 @@ pub fn build(env: &BuildEnv) -> Result<()> {
 
     runner.start_task(format!("Create {}", env.target().format()));
     match env.target().platform() {
+        #[cfg(not(feature = "appimage"))]
+        Platform::Linux => {
+            anyhow::bail!("this xbuild was built without the appimage feature");
+        }
+        #[cfg(feature = "appimage")]
         Platform::Linux => {
             let target = env.target().compile_targets().next().unwrap();
             let arch_dir = platform_dir.join(target.arch().to_string());
@@ -170,6 +176,7 @@ pub fn build(env: &BuildEnv) -> Result<()> {
                                 &lib,
                                 &search_paths,
                                 &included_libs,
+                                &crate::ndk_tool("llvm-readobj"),
                             )
                             .with_context(|| {
                                 format!(

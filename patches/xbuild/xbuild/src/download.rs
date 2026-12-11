@@ -281,6 +281,9 @@ impl DownloadManager<'_> {
     }
 
     pub fn android_ndk(&self) -> Result<()> {
+        if crate::official_ndk_sysroot().is_some() {
+            return Ok(());
+        }
         let output = self.env.android_ndk();
         let item = WorkItem::xbuild_release(output, "Android.ndk.tar.zst");
         self.fetch(item)

@@ -619,12 +619,29 @@ impl BuildEnv {
         self.cache_dir().join("MacOSX.sdk")
     }
 
+    /// The SDK with the target's `android.jar`: `ANDROID_HOME`'s when it has that platform (as on
+    /// F-Droid's build servers), otherwise xbuild's own, downloaded from Google.
     pub fn android_sdk(&self) -> PathBuf {
+        if let Some(home) = std::env::var_os("ANDROID_HOME").map(PathBuf::from) {
+            let jar = home
+                .join("platforms")
+                .join(format!("android-{}", self.target_sdk_version()))
+                .join("android.jar");
+            if jar.is_file() {
+                return home;
+            }
+        }
         self.cache_dir().join("Android.sdk")
     }
 
+    /// The NDK sysroot (`usr/lib/<triple>/<api>/…`) to link against: the official NDK's when
+    /// `ANDROID_NDK_HOME` names one (F-Droid's build servers provide it, and accept no other),
+    /// otherwise xbuild's prebuilt download.
     pub fn android_ndk(&self) -> PathBuf {
-        self.cache_dir().join("Android.ndk")
+        match official_ndk_sysroot() {
+            Some(sysroot) => sysroot,
+            None => self.cache_dir().join("Android.ndk"),
+        }
     }
 
     pub fn ios_sdk(&self) -> PathBuf {
@@ -772,4 +789,28 @@ impl BuildEnv {
     ) -> Result<PathBuf> {
         self.cargo.artifact(target_dir, target, None, crate_type)
     }
+}
+
+/// An LLVM tool (`llvm-readobj`, ...) for Android output: the official NDK's copy, next to its
+/// sysroot, when `ANDROID_NDK_HOME` names one (F-Droid's build servers have no other), otherwise
+/// the name alone, looked up in `PATH`.
+pub fn ndk_tool(name: &str) -> PathBuf {
+    official_ndk_sysroot()
+        .and_then(|sysroot| sysroot.parent().map(|p| p.join("bin").join(name)))
+        .filter(|tool| tool.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// `$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/<host>/sysroot`, if it exists.
+pub fn official_ndk_sysroot() -> Option<PathBuf> {
+    let ndk = PathBuf::from(std::env::var_os("ANDROID_NDK_HOME")?);
+    let host = if cfg!(target_os = "macos") {
+        "darwin-x86_64"
+    } else if cfg!(target_os = "windows") {
+        "windows-x86_64"
+    } else {
+        "linux-x86_64"
+    };
+    let sysroot = ndk.join("toolchains/llvm/prebuilt").join(host).join("sysroot");
+    sysroot.is_dir().then_some(sysroot)
 }

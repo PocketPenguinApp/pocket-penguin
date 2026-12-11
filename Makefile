@@ -27,11 +27,15 @@ build-docker: guest-overlay .signing/debug.keystore
 			--driver-opt memory=$$mem --driver-opt memory-swap=$$mem >/dev/null; }
 	docker buildx build --builder pocket-penguin --target artifact --output type=local,dest=./target .
 
-# The Android-side audio stack (glib, PipeWire, WirePlumber, the AAudio sink), built from
-# source into assets/ (see tools/audio-stack/build.sh). Sources are cached in target/audio-stack.
-audio-stack:
-	docker build -q -t pocket-penguin-audio-stack tools/audio-stack
-	mkdir -p target/audio-stack
+# Every native library in assets/libs (PRoot, libxkbcommon, the audio stack and its AAudio sink),
+# built from source (see scripts/build-native-libs) in a container with the NDK and build tools
+# (tools/audio-stack/Dockerfile). Sources are cached under target/.
+# The container may use at most half of this machine's memory (read at run time), so an
+# over-hungry build (the sink links the whole crate with LTO) is killed instead of the desktop.
+native-libs:
+	docker build -q -t pocket-penguin-native-libs tools/audio-stack
+	mkdir -p target
+	mem=$$(awk '/^MemTotal:/ {print int($$2 / 2)}' /proc/meminfo)k; \
 	docker run --rm --user "$$(id -u):$$(id -g)" --security-opt label=disable \
-		-v "$(CURDIR):/repo" -w /repo pocket-penguin-audio-stack \
-		bash tools/audio-stack/build.sh /repo/target/audio-stack
+		--memory "$$mem" --memory-swap "$$mem" \
+		-v "$(CURDIR):/repo" -w /repo pocket-penguin-native-libs scripts/build-native-libs

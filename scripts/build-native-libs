@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Builds every native library the APK ships in assets/libs/arm64-v8a from source, with no
+# container: PRoot and its loader (patches/build-proot-android), libxkbcommon (tools/xkbcommon)
+# and the audio stack with its AAudio sink (tools/audio-stack). F-Droid's recipe runs this after
+# deleting the committed copies; `make native-libs` runs it in a container.
+#
+#   ANDROID_NDK_HOME=… scripts/build-native-libs
+#
+# Needs: meson, ninja, bison, gawk, pkg-config, patchelf, python3 with packaging, a native C compiler,
+# glib's tools (glib-compile-resources, glib-mkenums, glib-genmarshal), make, curl, git, and
+# cargo with the aarch64-linux-android target (for the sink).
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+: "${ANDROID_NDK_HOME:?ANDROID_NDK_HOME must point to the Android NDK (r27c)}"
+mkdir -p "$ROOT/assets/libs/arm64-v8a"
+NDK="$ANDROID_NDK_HOME" "$ROOT/patches/build-proot-android/build-patched.sh" "$ROOT/assets/libs/arm64-v8a"
+"$ROOT/tools/xkbcommon/build.sh" "$ROOT/target/xkbcommon"
+"$ROOT/tools/audio-stack/build.sh" "$ROOT/target/audio-stack"

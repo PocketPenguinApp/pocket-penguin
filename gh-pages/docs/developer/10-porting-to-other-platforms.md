@@ -16,11 +16,12 @@ Local Desktop's own code is Rust and Java, so it builds for any target Rust supp
 | What | Where | How it's built |
 |---|---|---|
 | PRoot and its loader | `assets/libs/arm64-v8a/libproot.so`, `libproot_loader.so` | `patches/build-proot-android/` |
-| libxkbcommon | `assets/libs/arm64-v8a/libxkbcommon.so` | `patches/build-libxkbcommon/` (Docker) |
-| PipeWire, WirePlumber and their modules | `assets/libs/arm64-v8a/` (see `PIPEWIRE_ASSETS_MANIFEST.txt`) | Taken from Termux packages |
-| The PipeWire AAudio sink | `assets/libs/arm64-v8a/` | `scripts/build-pipewire-aaudio-sink.sh` |
-| The guest's GPU drivers | `assets/guest-mesa.tar.xz` | `patches/build-mesa/` (Docker, `--platform linux/arm64`) |
-| The dynamic loader for the guest | `assets/ld-linux-aarch64.so.1` | From Arch Linux ARM |
+| libxkbcommon | `assets/libs/arm64-v8a/libxkbcommon.so` | `tools/xkbcommon/build.sh` |
+| glib, PipeWire, WirePlumber and their modules | `assets/libs/arm64-v8a/` (see `PIPEWIRE_ASSETS_MANIFEST.txt`) | `tools/audio-stack/build.sh` |
+| The PipeWire AAudio sink | `assets/libs/arm64-v8a/` | `scripts/build-pipewire-aaudio-sink.sh` (run by the audio script) |
+| The guest's GPU driver and shims | Downloaded after consent, not in the APK | `guest/build-linux-parts.sh` |
+
+`scripts/build-native-libs` builds everything in `assets/libs` (`make native-libs` runs it in a container).
 
 On top of that, `build.rs` links against `./assets/libs/arm64-v8a`, and the Arch Linux root filesystem that the app downloads (`src/core/config.rs`) is the aarch64 one. Both need to change for another architecture. The GPU drivers (Turnip) only make sense on Qualcomm Adreno GPUs anyway, so you can skip them on other platforms: Local Desktop falls back to software rendering.
 
@@ -42,17 +43,10 @@ The script copies and strips `libproot.so` and `libproot_loader.so` into the ass
 
 ### libxkbcommon.so
 
-1. Make sure Docker is installed.
-2. Build:
+1. In `tools/xkbcommon/build.sh`, change the compiler (`aarch64-linux-android…-clang`), the `cpu_family` and the output folder to your target.
+2. Build: `ANDROID_NDK_HOME=… tools/xkbcommon/build.sh`.
 
-   ```bash
-   cd patches/build-libxkbcommon
-   ./build.sh
-   ```
-
-3. Copy `patches/build-libxkbcommon/output/lib/libxkbcommon.so` into your `assets/libs/<abi>/` folder.
-
-The Dockerfile compiles in the path where the guest's XKB data lives, `/data/data/io.github.localdesktop/files/arch/...`. If you change the package name in `manifest.yaml`, change it there too. See [the XKB bug](/docs/developer/bug-cheat-sheet/xkb-error) for why.
+The XKB data paths built into the library don't matter: the app points it at the guest's files with `XKB_CONFIG_ROOT` and `XLOCALEDIR` (`src/android/utils/application_context.rs`).
 
 ### libwayland.so
 

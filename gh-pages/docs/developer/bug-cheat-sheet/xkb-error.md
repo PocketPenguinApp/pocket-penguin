@@ -16,6 +16,6 @@ This error occurs because by default, xkbcommon will look for configuration file
 
 ## Solution
 
-To resolve this issue, you need to re-cross-compile `libxkbcommon.so` for Android with the right `xkb-config-root`. See `patches/build-libxkbcommon/Dockerfile` (the `xkb-config-root` and `x-locale-root` options) for how we point it at the guest's `/usr/share/X11/xkb`, inside the app's data folder (`/data/data/io.github.localdesktop/files/arch/...`).
+The app now points libxkbcommon at the guest's `/usr/share/X11/xkb` and `/usr/share/X11/locale` at run time, with `XKB_CONFIG_ROOT` and `XLOCALEDIR` (`src/android/utils/application_context.rs`), so the paths compiled into it (`tools/xkbcommon/build.sh`) no longer matter. If this error comes back, check that those variables reach the compositor.
 
 That path is different for secondary Android users and Private Space, so at runtime Local Desktop also sets `XKB_CONFIG_ROOT` and `XLOCALEDIR` to the real location (`src/android/utils/application_context.rs`). And the last setup stage, `fix_xkb_symlink`, makes sure the XKB data in the guest is where libxkbcommon expects it.
