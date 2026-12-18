@@ -107,6 +107,13 @@ Docker (`fdroid/Dockerfile`, a current fdroidserver from PyPI; built on first us
 result to `gh-pages`. `--no-push` builds into `target/fdroid-repo` only. Repository settings are in
 `fdroid/config.yml`; it holds no secrets.
 
+**The published index is rebuilt from the GitHub release assets alone, so a version with no release
+disappears from the repository.** Tagging is not enough: 0.1.1 to 0.1.4 were tagged but never
+released, and publishing 0.1.5 left the repository offering only 0.1.0 and 0.1.5. Updating still
+works (a higher `versionCode` is all a client needs), but older versions are no longer downloadable
+and the archive does not hold them either. Either create the GitHub release for every version worth
+keeping, or pass its signed APK with `--apk` when publishing.
+
 The index is signed with its own key, separate from the APK signing key:
 `$PP_SIGNING_DIR/fdroid-repo.p12` (alias `pocketpenguin-repo`), password from `$FDROID_PASS_CMD` or
 a prompt. Back it up like the release key: **if it's lost, users must remove and re-add the
