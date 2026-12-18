@@ -31,6 +31,10 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ -r "$dir/fdroid-repo.p12" ] || { echo "No repository key in $dir" >&2; exit 1; }
+# Checked here rather than at the copy below: the index build takes minutes, and running this from a
+# checkout that predates the script (before the branch is merged) should say so straight away.
+[ -r "$HERE/scripts/fix-child-process-limit.sh" ] ||
+    { echo "No scripts/fix-child-process-limit.sh in $HERE: the app's child-process box links to it on the published site. Run this from a checkout that has it." >&2; exit 1; }
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
