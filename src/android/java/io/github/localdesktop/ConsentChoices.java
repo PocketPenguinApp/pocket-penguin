@@ -53,33 +53,33 @@ final class ConsentChoices {
     ConsentChoices(final Activity activity, LinearLayout list, String updateStatus) {
         this.activity = activity;
 
-        heading(list, "Linux updates");
+        LinearLayout updatesBox = Section.box(activity, list, "Linux updates");
         if (updateStatus != null) {
-            note(list, updateStatus);
+            note(updatesBox, updateStatus);
         }
-        note(list, "Arch Linux has no separate security updates: every fix arrives with the next full update. "
+        note(updatesBox, "Arch Linux has no separate security updates: every fix arrives with the next full update. "
                 + "Checking downloads the package lists from the Arch Linux ARM mirrors, outside F-Droid's checks.");
         String[] labels = {
             "Off: no checks. Linux updates only when Update Linux is opened on the desktop.",
             "Manual (recommended): checks about once a day and sends a notification when updates are ready to install.",
             "Automatic: checks about once a day and installs updates as they're found.",
         };
-        radios(list, updates, labels);
+        Section.radios(activity, updatesBox, updates, labels);
 
-        heading(list, "Steam and x86 games");
-        steam = toggle(list, "Include Steam");
-        note(list, "Installs Valve's Steam client the first time Steam is opened, along with the FEX x86 emulator and "
+        LinearLayout steamBox = Section.box(activity, list, "Steam and x86 games");
+        note(steamBox, "Installs Valve's Steam client the first time Steam is opened, along with the FEX x86 emulator and "
                 + "the Steam runtimes that games need, and downloads Pocket Penguin's gamescope and controller support. "
                 + "Steam is proprietary software. Steam and FEX come from Valve and "
                 + "DroidDeck and keep themselves up to date, outside F-Droid's checks. When off, Steam isn't installed "
                 + "or started.");
+        steam = Section.toggle(activity, steamBox, "Include Steam");
 
-        heading(list, "Android notifications on the desktop");
-        notifications = toggle(list, "Show Android notifications on the desktop");
-        note(list, "This needs Android's notification access, which is granted on the next screen. Pocket Penguin "
+        LinearLayout notificationsBox = Section.box(activity, list, "Android notifications on the desktop");
+        note(notificationsBox, "This needs Android's notification access, which is granted on the next screen. Pocket Penguin "
                 + "then reads the text of notifications and passes it to the Linux desktop on this phone, where Linux "
                 + "programs can read it too. It goes nowhere else. Notifications from Linux programs appear on Android "
                 + "either way.");
+        notifications = Section.toggle(activity, notificationsBox, "Show Android notifications on the desktop");
         notifications.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(CompoundButton button, boolean checked) {
@@ -90,9 +90,9 @@ final class ConsentChoices {
             }
         });
 
-        heading(list, "Appearance");
-        note(list, "Light or dark for the Linux desktop: Plasma or Xfce, and the GTK apps in it.");
-        radios(list, appearance, new String[] {
+        LinearLayout appearanceBox = Section.box(activity, list, "Appearance");
+        note(appearanceBox, "Light or dark for the Linux desktop: Plasma or Xfce, and the GTK apps in it.");
+        Section.radios(activity, appearanceBox, appearance, new String[] {
             "Follow Android: light or dark as Android is, switching when it does.",
             "Light",
             "Dark",
@@ -233,58 +233,14 @@ final class ConsentChoices {
         activity.finish();
     }
 
-    // --- layout, as in SettingsActivity ---
+    // --- layout: one look for every choice, from `Section` ---
 
-    private void heading(LinearLayout list, String text) {
-        TextView view = new TextView(activity);
-        view.setText(text);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        view.setTypeface(Typeface.DEFAULT_BOLD);
-        view.setTextColor(accentColor(activity));
-        view.setPadding(0, dp(24), 0, 0);
-        list.addView(view);
+    private void note(LinearLayout parent, String text) {
+        Section.note(activity, parent, text);
     }
 
-    private void note(LinearLayout list, String text) {
-        TextView view = new TextView(activity);
-        view.setText(text);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        view.setAlpha(0.7f);
-        view.setPadding(0, dp(4), 0, 0);
-        list.addView(view);
-    }
-
-    /** One radio group of `buttons`, labelled `labels`. */
-    private void radios(LinearLayout list, RadioButton[] buttons, String[] labels) {
-        RadioGroup group = new RadioGroup(activity);
-        group.setPadding(0, dp(4), 0, 0);
-        for (int i = 0; i < buttons.length; i++) {
-            buttons[i] = new RadioButton(activity);
-            buttons[i].setId(View.generateViewId());
-            buttons[i].setText(labels[i]);
-            buttons[i].setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-            buttons[i].setPadding(dp(4), dp(8), 0, dp(8));
-            group.addView(buttons[i]);
-        }
-        list.addView(group);
-    }
-
-    private Switch toggle(LinearLayout list, String label) {
-        Switch toggle = new Switch(activity);
-        toggle.setText(label);
-        toggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        toggle.setPadding(0, dp(12), 0, 0);
-        list.addView(toggle);
-        return toggle;
-    }
-
+    /** Kept for the screens that colour their own prose with the accent. */
     static int accentColor(Activity activity) {
-        TypedValue value = new TypedValue();
-        activity.getTheme().resolveAttribute(android.R.attr.colorAccent, value, true);
-        return value.data;
-    }
-
-    private int dp(int value) {
-        return Math.round(value * activity.getResources().getDisplayMetrics().density);
+        return Section.accent(activity);
     }
 }

@@ -27,6 +27,8 @@ import java.io.File;
  */
 public final class ConsentActivity extends Activity {
     private ConsentChoices choices;
+    /** Android's child process limit (`ChildProcessLimit`), or null where it doesn't apply. */
+    private LinearLayout childProcessLimit;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -93,6 +95,12 @@ public final class ConsentActivity extends Activity {
                     + "F-Droid and isn't checked by F-Droid.");
         }
 
+        // The choices start here, each one a box of the same shape (`Section`). This one comes
+        // first because without it Android closes the desktop minutes after it starts.
+        if (ChildProcessLimit.applies()) {
+            childProcessLimit = ChildProcessLimit.add(this, list);
+        }
+
         choices = new ConsentChoices(this, list, null);
 
         note(list, "\nThese can be changed later in Pocket Penguin's settings: Android's App info > Pocket Penguin > "
@@ -147,6 +155,15 @@ public final class ConsentActivity extends Activity {
                             decline();
                         }
                     });
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Back from Android's settings: Developer options may have been turned on meanwhile.
+        if (childProcessLimit != null) {
+            ChildProcessLimit.refresh(this, childProcessLimit);
         }
     }
 

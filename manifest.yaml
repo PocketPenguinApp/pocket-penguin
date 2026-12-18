@@ -8,6 +8,13 @@ android:
   runtime_libs:
     - assets/libs
   gradle: true
+  # Shizuku's client library (MIT, github.com/RikkaApps/Shizuku-API): one optional way to turn
+  # Android's child-process limit off without a computer (see ChildProcessLimit.java and
+  # docs/phantom-processes.md). Pinned, and tiny: `api` brings `aidl` and `shared` with it.
+  # Nothing here requires the user to have Shizuku, or the app to run with it.
+  dependencies:
+    - dev.rikka.shizuku:api:13.1.5
+    - dev.rikka.shizuku:provider:13.1.5
   manifest:
     package: io.github.pocketpenguinapp
     # Pocket Penguin's own version (upstream's Cargo.toml version only moves with upstream).
@@ -76,6 +83,16 @@ android:
           authorities: io.github.pocketpenguinapp.clipboard
           exported: false
           grant_uri_permissions: true
+        # Where Shizuku, if the user has it, hands the app its binder (ShizukuFix.java). It has to
+        # be exported for Shizuku's own service (running as shell) to reach it, so it is closed to
+        # everything else with a permission only shell holds: without that, any app on the device
+        # could ask this provider for the binder. It lives in the desktop's process; the settings
+        # and consent screens fetch the binder across with requestBinderForNonProviderProcess.
+        - name: rikka.shizuku.ShizukuProvider
+          authorities: io.github.pocketpenguinapp.shizuku
+          exported: true
+          multiprocess: false
+          permission: android.permission.INTERACT_ACROSS_USERS_FULL
       meta_data:
         - name: com.samsung.android.dex.launchwidth
           value: 0
@@ -86,6 +103,13 @@ android:
         - name: com.samsung.android.sdk.multiwindow.dex.launchheight
           value: 0
     uses_permission:
+      # Only ever used for one key: Android's child-process limit
+      # (`settings_enable_monitor_phantom_procs`, see ChildProcessLimit.java). The app cannot grant
+      # itself this permission; it holds `development` in its protection level, so the shell user
+      # can, through Shizuku, if the user turns on "Let Pocket Penguin keep this setting itself" in
+      # the settings. Until then it is declared and unused, and the app never writes any other
+      # setting with it.
+      - name: android.permission.WRITE_SECURE_SETTINGS
       - name: android.permission.INTERNET
       - name: android.permission.ACCESS_NETWORK_STATE
       - name: android.permission.POST_NOTIFICATIONS

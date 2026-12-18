@@ -125,6 +125,8 @@ rm -rf "$work/pages/repo" "$work/pages/archive"
 cp -r "$work/ws/repo" "$work/pages/repo"
 [ -d "$work/ws/archive" ] && cp -r "$work/ws/archive" "$work/pages/archive"
 touch "$work/pages/.nojekyll"
+# The app's child-process box links to this script, so it has to be served beside the repository.
+cp "$HERE/scripts/fix-child-process-limit.sh" "$work/pages/fix-child-process-limit.sh"
 fp=$(cat "$work/ws/fingerprint")
 [ ${#fp} = 64 ] || { echo "Bad repository fingerprint: $fp" >&2; exit 1; }
 cat > "$work/pages/README.md" <<EOF
@@ -146,6 +148,17 @@ EOF
 cat > "$work/pages/index.html" <<EOF
 <!DOCTYPE html><html><head><meta charset="utf-8"><title>Pocket Penguin F-Droid repository</title></head>
 <body><h1>Pocket Penguin F-Droid repository</h1>
+<p style="border:2px solid #d32f2f;border-radius:8px;padding:12px"><b>&#9888;&#65039; One Android setting, on Android 12 and later.</b>
+Android closes the background programs of apps that run more than 32 of them, and the Linux desktop needs about 40, so without
+this setting Android closes the desktop a few minutes after it starts &mdash; the app stays alive, the desktop inside it does not.
+Android has no per-app exemption, so the limit goes off for the whole phone. On Android 14 and later: turn on Developer options
+(Settings &rarr; About phone &rarr; tap Build number seven times), then turn on <b>&ldquo;Disable child process restrictions&rdquo;</b>.
+On Android 12 and 13 it is set once from a computer with adb, as the app explains. With <b>Shizuku</b> (optional, from F-Droid's
+IzzyOnDroid repository) Pocket Penguin can set it with one tap instead, and check it again at every start.
+Android can turn it back on by itself: if the desktop closes on its own, check this first.</p>
+<p>From a computer, this script does it for you: it needs only adb, picks the right command for the phone's
+Android version, checks the result, and starts Shizuku's service if Shizuku is installed:
+<a href="fix-child-process-limit.sh">fix-child-process-limit.sh</a></p>
 <p>Add this repository to the F-Droid app (open this link on the phone, or copy it into
 F-Droid's Settings &rarr; Repositories): <a href="https://pocketpenguinapp.github.io/fdroid/repo?fingerprint=$fp">https://pocketpenguinapp.github.io/fdroid/repo?fingerprint=$fp</a></p>
 <p>Repository key fingerprint (SHA-256): <code>$fp</code></p>

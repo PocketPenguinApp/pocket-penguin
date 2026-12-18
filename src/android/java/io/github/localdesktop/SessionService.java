@@ -51,6 +51,10 @@ public final class SessionService extends Service {
                 ControllerMotion.start(activity);
                 Appearance.watch(activity);
                 ConsentChoices.reconnectNotificationBridge(activity);
+                // Android may have turned its child-process limit back on since the last session,
+                // which would have it close the desktop's programs a few minutes in. Nothing
+                // happens here unless the user has Shizuku and has allowed it.
+                ChildProcessLimit.reassert(activity);
                 if (Build.VERSION.SDK_INT >= 33
                         && activity.checkSelfPermission(NOTIFICATIONS_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
                     activity.requestPermissions(new String[] {NOTIFICATIONS_PERMISSION}, 0);

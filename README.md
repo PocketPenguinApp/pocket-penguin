@@ -36,6 +36,26 @@ devices are supported. F-Droid's main catalogue is the long-term goal, once its 
 every bundled component from source. You can also build the APK yourself (see
 [Getting Started](#getting-started)).
 
+> **⚠️ One Android setting, on Android 12 and later.** Android closes the background programs of
+> apps that run more than 32 of them, and the Linux desktop needs about 40: without this setting
+> Android closes the desktop a few minutes in, or as soon as you switch to another app — the app
+> stays alive, the desktop inside it does not. Android has no per-app exemption, so the limit goes
+> off for the whole phone, in one of these ways:
+>
+> - **With Shizuku, one tap in the app** (optional, never required). With
+>   [Shizuku](https://apt.izzysoft.de/fdroid/index/apk/moe.shizuku.privileged.api) installed from
+>   F-Droid's IzzyOnDroid repository and running, Pocket Penguin's consent screen and its settings
+>   page turn the limit off themselves, and check it again every time the desktop starts.
+> - **Android 14 and later, by hand:** turn on Developer options (Settings → About phone → tap
+>   Build number seven times), then turn on **"Disable child process restrictions"**.
+> - **Android 12, 12L and 13, from a computer:**
+>   `adb shell settings put global settings_enable_monitor_phantom_procs false` — on Android 12.0,
+>   which has no such flag, `adb shell device_config put activity_manager max_phantom_processes 2147483647`.
+>
+> Android has been seen to turn it back on by itself after a restart, so if the desktop closes on
+> its own, check this first. [docs/phantom-processes.md](docs/phantom-processes.md) records what
+> Android is doing and what the app does about it.
+
 Pocket Penguin is a separate app from upstream Local Desktop and can be installed next to it. To
 bring an existing Local Desktop Linux install across, see
 [docs/releasing.md](docs/releasing.md#moving-an-existing-linux-install-to-another-app-id).

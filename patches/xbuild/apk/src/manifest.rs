@@ -168,6 +168,12 @@ pub struct Provider {
     pub exported: Option<bool>,
     #[serde(rename(serialize = "android:grantUriPermissions"))]
     pub grant_uri_permissions: Option<bool>,
+    #[serde(rename(serialize = "android:multiprocess"))]
+    pub multiprocess: Option<bool>,
+    /// A permission the caller must hold. An exported provider without one is open to every app
+    /// on the device.
+    #[serde(rename(serialize = "android:permission"))]
+    pub permission: Option<String>,
 }
 
 /// Android [intent filter element](https://developer.android.com/guide/topics/manifest/intent-filter-element).

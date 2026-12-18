@@ -42,6 +42,8 @@ public final class SettingsActivity extends Activity {
     private final Switch[] switches = new Switch[SWITCHES.length];
     private final EditText[] texts = new EditText[TEXTS.length];
     private ConsentChoices choices;
+    /** Android's child-process limit (`ChildProcessLimit`), or null where it doesn't apply. */
+    private LinearLayout childProcessLimit;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -59,28 +61,38 @@ public final class SettingsActivity extends Activity {
         title.setPadding(0, dp(24), 0, 0);
         list.addView(title);
 
-        heading(list, "Desktop");
-        switches[0] = toggle(list, "Use the Android keyboard");
-        note(list, "Your phone's keyboard comes up when a text field takes focus. Off: Squeekboard, the desktop's own on-screen keyboard.");
-        switches[1] = toggle(list, "Touch as touch");
-        note(list, "Touches reach the desktop as touches, for touch-first desktops such as Plasma Mobile, which drag, flick and swipe from the edges themselves. Off: a touch is a mouse pointer, for desktops such as Xfce.");
-        texts[0] = field(list, "User", false);
-        note(list, "Log in as this user. It has to exist in Linux first.");
+        LinearLayout keyboardBox = Section.box(this, list, "Android keyboard");
+        note(keyboardBox, "Your phone's keyboard comes up when a text field takes focus. Off: Squeekboard, the desktop's own on-screen keyboard.");
+        switches[0] = Section.toggle(this, keyboardBox, "Use the Android keyboard");
 
-        heading(list, "Background");
-        texts[4] = field(list, "Sleep after (minutes)", false);
+        LinearLayout touchBox = Section.box(this, list, "Touch");
+        note(touchBox, "Touches reach the desktop as touches, for touch-first desktops such as Plasma Mobile, which drag, flick and swipe from the edges themselves. Off: a touch is a mouse pointer, for desktops such as Xfce.");
+        switches[1] = Section.toggle(this, touchBox, "Touch as touch");
+
+        LinearLayout userBox = Section.box(this, list, "User");
+        note(userBox, "Log in as this user. It has to exist in Linux first.");
+        texts[0] = field(userBox, "User", false);
+
+        LinearLayout sleepBox = Section.box(this, list, "Background");
+        note(sleepBox, "When Pocket Penguin is in the background this long, Linux goes to sleep: every program pauses where it is and carries on when you come back. Nothing closes. Playing sound, a download or a package update keeps it awake, and the time counts from when they stop. 0 never sleeps.");
+        texts[4] = field(sleepBox, "Sleep after (minutes)", false);
         texts[4].setInputType(InputType.TYPE_CLASS_NUMBER);
-        note(list, "When Pocket Penguin is in the background this long, Linux goes to sleep: every program pauses where it is and carries on when you come back. Nothing closes. Playing sound, a download or a package update keeps it awake, and the time counts from when they stop. 0 never sleeps.");
+
+        // Android closing the desktop's programs behind the app's back: the same box as on the
+        // consent screen, titled by what Android is doing rather than by the setting's name.
+        if (ChildProcessLimit.applies()) {
+            childProcessLimit = ChildProcessLimit.add(this, list);
+        }
 
         // Linux updates, Steam and Android notifications: the consent screen's choices.
         choices = new ConsentChoices(this, list, updateStatus());
 
-        heading(list, "Commands");
-        note(list, "How Pocket Penguin checks for, installs and starts the desktop environment.");
-        note(list, "/etc/localdesktop/localdesktop.toml in Linux, if there is one, overrides what it sets of these and the switches above: an installer there (such as the Plasma Mobile one) chooses its desktop that way.");
-        texts[1] = field(list, "Check", true);
-        texts[2] = field(list, "Install", true);
-        texts[3] = field(list, "Launch", true);
+        LinearLayout commandsBox = Section.box(this, list, "Commands");
+        note(commandsBox, "How Pocket Penguin checks for, installs and starts the desktop environment.");
+        note(commandsBox, "/etc/localdesktop/localdesktop.toml in Linux, if there is one, overrides what it sets of these and the switches above: an installer there (such as the Plasma Mobile one) chooses its desktop that way.");
+        texts[1] = field(commandsBox, "Check", true);
+        texts[2] = field(commandsBox, "Install", true);
+        texts[3] = field(commandsBox, "Launch", true);
 
         Button restore = new Button(this);
         restore.setText("Restore defaults");
@@ -114,8 +126,8 @@ public final class SettingsActivity extends Activity {
         list.addView(buttons);
         note(list, "Changes apply the next time Pocket Penguin starts.");
 
-        heading(list, "About");
-        note(list, "Pocket Penguin is a community fork of Local Desktop. All credit for the original app goes to the Local Desktop developers: github.com/localdesktop/localdesktop.github.io. Fork source and changes: github.com/pocketpenguinapp/pocket-penguin. Not endorsed by or affiliated with the Local Desktop project. Free software under the GPL-3.0.");
+        LinearLayout aboutBox = Section.box(this, list, "About");
+        note(aboutBox, "Pocket Penguin is a community fork of Local Desktop. All credit for the original app goes to the Local Desktop developers: github.com/localdesktop/localdesktop.github.io. Fork source and changes: github.com/pocketpenguinapp/pocket-penguin. Not endorsed by or affiliated with the Local Desktop project. Free software under the GPL-3.0.");
 
         // Opens at the top, without a field taking focus and bringing up the keyboard.
         list.setFocusableInTouchMode(true);
@@ -142,6 +154,16 @@ public final class SettingsActivity extends Activity {
     protected void onPause() {
         super.onPause();
         save();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Back from Android's settings or from Shizuku: the limit, Developer options and Shizuku's
+        // permission can all have changed while this page was in the background.
+        if (childProcessLimit != null) {
+            ChildProcessLimit.refresh(this, childProcessLimit);
+        }
     }
 
     /** What is set, and the defaults for the rest. */
@@ -229,32 +251,10 @@ public final class SettingsActivity extends Activity {
         return text.toString();
     }
 
-    private void heading(LinearLayout list, String text) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        view.setTypeface(Typeface.DEFAULT_BOLD);
-        view.setTextColor(accentColor());
-        view.setPadding(0, dp(24), 0, 0);
-        list.addView(view);
-    }
+    // One look for every choice on both screens: `Section` holds it.
 
-    private void note(LinearLayout list, String text) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        view.setAlpha(0.7f);
-        view.setPadding(0, dp(4), 0, 0);
-        list.addView(view);
-    }
-
-    private Switch toggle(LinearLayout list, String label) {
-        Switch toggle = new Switch(this);
-        toggle.setText(label);
-        toggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        toggle.setPadding(0, dp(12), 0, 0);
-        list.addView(toggle);
-        return toggle;
+    private void note(LinearLayout parent, String text) {
+        Section.note(this, parent, text);
     }
 
     private EditText field(LinearLayout list, String label, boolean command) {
