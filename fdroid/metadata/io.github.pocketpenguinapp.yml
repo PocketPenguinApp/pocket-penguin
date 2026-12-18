@@ -21,9 +21,9 @@ Repo: https://github.com/PocketPenguinApp/pocket-penguin.git
 # sink), the guest files (guest/build-overlay.sh), and the app with the patched xbuild, linked
 # against this NDK. The committed copies of the native libraries are deleted first.
 Builds:
-  - versionName: 0.1.4
-    versionCode: 104
-    commit: pp-v0.1.4
+  - versionName: 0.1.5
+    versionCode: 105
+    commit: pp-v0.1.5
     sudo:
       - apt-get update
       - apt-get install -y --no-install-recommends bison build-essential bzip2 curl gawk git libclang-dev
@@ -52,5 +52,5 @@ AllowedAPKSigningKeys: c09ded4c87846cda7d8a4b816c5749f9da938cd49f1e37beee473caed
 
 AutoUpdateMode: None
 UpdateCheckMode: Tags ^pp-v.*$
-CurrentVersion: 0.1.4
-CurrentVersionCode: 104
+CurrentVersion: 0.1.5
+CurrentVersionCode: 105
