@@ -61,7 +61,12 @@ git config --global --add safe.directory "*"
 # fdroid downloads Binaries: over HTTPS only: serve the APK with a certificate made for this run.
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
     -keyout /tmp/key.pem -out /tmp/cert.pem 2>/dev/null
-export REQUESTS_CA_BUNDLE=/tmp/cert.pem
+# Added to the system roots, not substituted for them: REQUESTS_CA_BUNDLE replaces the whole trust
+# store, so pointing it at this one certificate breaks every other HTTPS request fdroidserver makes
+# (sdkmanager fetching the SDK transparency log fails with CERTIFICATE_VERIFY_FAILED, which only
+# shows up when the NDK is not already cached in target/fdroid-check/ndk).
+cat /etc/ssl/certs/ca-certificates.crt /tmp/cert.pem > /tmp/ca-bundle.pem
+export REQUESTS_CA_BUNDLE=/tmp/ca-bundle.pem
 python3 -c "
 import http.server, ssl, functools
 h = functools.partial(http.server.SimpleHTTPRequestHandler, directory=\"/binaries\")
