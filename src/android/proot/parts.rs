@@ -40,6 +40,21 @@ pub fn install(fs_root: &Path, choices: &Choices) {
     }
 }
 
+/// The parts that would be downloaded, by name, without downloading anything: the same stamp check
+/// `install` makes. The setup stage asks before it starts, so a start that has downloads ahead of
+/// it can report progress instead of blocking the main thread in silence (see `setup_guest_overlay`).
+pub fn pending(fs_root: &Path, choices: &Choices) -> Vec<String> {
+    let parts = linux_parts::parse_lock(linux_parts::LOCK);
+    linux_parts::wanted(&parts, choices.answered, choices.steam)
+        .into_iter()
+        .filter(|part| {
+            let stamp = fs_root.join(STAMP_DIR).join(&part.name);
+            !fs::read_to_string(&stamp).is_ok_and(|installed| installed.trim() == part.sha256)
+        })
+        .map(|part| part.name.clone())
+        .collect()
+}
+
 fn install_part(fs_root: &Path, part: &LinuxPart) -> io::Result<()> {
     log::info!("Downloading Linux part {} from {}", part.name, part.url);
     let bytes = reqwest::blocking::Client::builder()

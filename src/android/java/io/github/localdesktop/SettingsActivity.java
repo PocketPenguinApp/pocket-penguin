@@ -6,6 +6,7 @@ import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
+import android.text.util.Linkify;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.WindowInsets;
@@ -119,15 +120,31 @@ public final class SettingsActivity extends Activity {
                 restartDesktop();
             }
         });
+        // Before the buttons, not after them: the answer to "what will this do?" has to arrive
+        // before the thing that does it.
+        note(list, "Changes apply the next time Pocket Penguin starts.");
         LinearLayout buttons = new LinearLayout(this);
         buttons.setPadding(0, dp(16), 0, 0);
         buttons.addView(restore);
         buttons.addView(restart);
         list.addView(buttons);
-        note(list, "Changes apply the next time Pocket Penguin starts.");
 
         LinearLayout aboutBox = Section.box(this, list, "About");
-        note(aboutBox, "Pocket Penguin is a community fork of Local Desktop. All credit for the original app goes to the Local Desktop developers: github.com/localdesktop/localdesktop.github.io. Fork source and changes: github.com/pocketpenguinapp/pocket-penguin. Not endorsed by or affiliated with the Local Desktop project. Free software under the GPL-3.0.");
+        note(aboutBox, "An Arch Linux ARM desktop on the Linux kernel your phone is already running: rootless, with "
+                + "no ads, no tracking, no analytics and no crash reporting. Free software under the GPL-3.0.");
+        // Linus Torvalds on the linux-kernel mailing list, 25 August 2000 (thread "SCO: thread
+        // creation is about a thousand times faster than on native Linux").
+        TextView quote = Section.body(this, aboutBox, "\u201cTalk is cheap. Show me the code.\u201d\n\u2014 Linus Torvalds");
+        quote.setTypeface(Typeface.create(Typeface.SERIF, Typeface.ITALIC));
+        quote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        TextView links = Section.body(this, aboutBox,
+                "Source and changes: https://github.com/PocketPenguinApp/pocket-penguin\n"
+                + "F-Droid repository: https://pocketpenguinapp.github.io/fdroid\n"
+                + "Child-process limit script: https://pocketpenguinapp.github.io/fdroid/fix-child-process-limit.sh");
+        links.setAutoLinkMask(Linkify.WEB_URLS);
+        links.setText(links.getText());
+        note(aboutBox, "Built from the Local Desktop project's code, also GPL-3.0, and not endorsed by or affiliated "
+                + "with it: github.com/localdesktop/localdesktop.github.io");
 
         // Opens at the top, without a field taking focus and bringing up the keyboard.
         list.setFocusableInTouchMode(true);

@@ -13,6 +13,37 @@
 # Managed by the Local Desktop app: it is rewritten on every app start, so local edits are lost.
 LOCALDESKTOP_GPU_PRELOAD=
 LOCALDESKTOP_TURNIP_ICD=/opt/turnip-kgsl/share/vulkan/icd.d/freedreno_icd.aarch64.json
+
+# Turnip is a prebuilt binary in a part, so a guest update that bumps a library's soname orphans it:
+# the Vulkan loader skips the ICD with nothing but a debug message, Zink then has no driver, and KWin
+# dies taking the whole desktop to a black screen (2026-12-20, libdisplay-info .so.3 -> .so.4; the
+# user's desktop was dark for days). Links for whatever sonames have gone missing are kept here,
+# never in /usr/lib, so pacman owns none of them and a reinstall cannot trip over them. The next
+# bump repairs itself at the next start; a *real* ABI break still needs the part rebuilt, which is
+# why the failure is reported rather than hidden.
+LOCALDESKTOP_GPU_COMPAT=/opt/turnip-kgsl/lib/compat
+if [ -r "$LOCALDESKTOP_TURNIP_ICD" ] && command -v ldd >/dev/null 2>&1; then
+    for missing in $(LD_LIBRARY_PATH="$LOCALDESKTOP_GPU_COMPAT" ldd /opt/turnip-kgsl/lib/libvulkan_freedreno.so 2>/dev/null \
+        | sed -n 's/^[[:space:]]*\([^[:space:]]*\.so[.0-9]*\) => not found$/\1/p'); do
+        # Same library, newer soname: lib<name>.so.N for the lib<name>.so.M the part was built on.
+        stem=${missing%%.so.*}
+        for candidate in /usr/lib/"$stem".so.*; do
+            case $candidate in *'*'*) continue;; esac
+            [ -e "$candidate" ] || continue
+            mkdir -p "$LOCALDESKTOP_GPU_COMPAT" 2>/dev/null || break
+            ln -sf "$candidate" "$LOCALDESKTOP_GPU_COMPAT/$missing" 2>/dev/null \
+                && echo "localdesktop-gpu: $missing is gone; pointing it at ${candidate##*/} so the GPU driver still loads" >&2
+            break
+        done
+    done
+    [ -d "$LOCALDESKTOP_GPU_COMPAT" ] && export LD_LIBRARY_PATH="$LOCALDESKTOP_GPU_COMPAT${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    if LD_LIBRARY_PATH="$LOCALDESKTOP_GPU_COMPAT${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+        ldd /opt/turnip-kgsl/lib/libvulkan_freedreno.so 2>/dev/null | grep -q 'not found'; then
+        echo "localdesktop-gpu: the GPU driver cannot load its libraries; falling back to software rendering" >&2
+        LOCALDESKTOP_GPU=0
+    fi
+fi
+
 if [ "${LOCALDESKTOP_GPU:-1}" != 0 ] && [ -c /dev/dri/renderD0 ] && [ -r "$LOCALDESKTOP_TURNIP_ICD" ] \
     && [ -r /usr/local/lib/kgsl-drm-shim.so ]; then
     export VK_ICD_FILENAMES="$LOCALDESKTOP_TURNIP_ICD" MESA_LOADER_DRIVER_OVERRIDE=zink

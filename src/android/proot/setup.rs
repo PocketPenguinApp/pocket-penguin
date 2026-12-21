@@ -21,6 +21,7 @@ use crate::{
     },
 };
 use pathdiff::diff_paths;
+use sha2::{Digest, Sha256};
 use smithay::utils::Clock;
 use std::{
     ffi::CString,
@@ -1284,23 +1285,83 @@ const GUEST_OVERLAY_ASSET: &str = "guest-overlay.tar";
 /// Resolvers for when Android reports none: IPv6 first, because on 2026-10-23 the carrier
 /// refused IPv4 connections to these public resolvers.
 const FALLBACK_DNS_SERVERS: &[&str] = &["2606:4700:4700::1111", "2001:4860:4860::8888", "1.1.1.1"];
+/// Which overlay is installed, so a start can tell an update from an ordinary one without
+/// comparing every file first (`setup_guest_overlay`).
+const OVERLAY_STAMP: &str = "etc/localdesktop/overlay.sha256";
 
 /// Installs the guest files shipped in the APK on every start. Files under `managed/` are
 /// rewritten whenever they differ, so app updates reach them; files under `seed/` are written
 /// only when missing, so user edits stick. Then the Linux parts the user's choices include (GPU
 /// driver and shims; Steam's) are downloaded if this version pins others (`parts`), and
 /// /etc/resolv.conf follows Android's DNS servers.
+///
+/// The overlay is applied at **every** start, so a managed guest file that was edited or deleted
+/// comes back — several stages rely on that. What changes with the work ahead of it is *where* it
+/// runs: when the shipped overlay is the one already installed and no part is missing, that is a
+/// cheap no-op walk and it stays on the main thread; when the APK was just updated, or a part has
+/// to be downloaded, the work goes to a thread so `setup` shows the progress page (bar and live
+/// log) instead of leaving the user at a black screen. That was the bug: this stage did minutes of
+/// extraction and downloading inline and returned `None`, which is exactly what the comment on
+/// `StageOutput` warns against.
 fn setup_guest_overlay(options: &SetupOptions) -> StageOutput {
-    let fs_root = Path::new(arch_fs_root());
-    match read_asset(&options.android_app, GUEST_OVERLAY_ASSET)
-        .and_then(|overlay| install_guest_overlay(fs_root, &overlay))
-    {
-        Ok(()) => {}
+    let fs_root = PathBuf::from(arch_fs_root());
+    let overlay = match read_asset(&options.android_app, GUEST_OVERLAY_ASSET) {
+        Ok(overlay) => overlay,
+        Err(error) => {
+            log::error!("Failed to read the guest overlay: {error}");
+            write_resolv_conf(&fs_root, &dns_servers(&options.android_app));
+            return None;
+        }
+    };
+    let digest: String = Sha256::digest(&overlay)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let stamp = fs_root.join(OVERLAY_STAMP);
+    let same_overlay = fs::read_to_string(&stamp).is_ok_and(|installed| installed.trim() == digest);
+    let choices = get_application_context().local_config.choices.clone();
+    let parts_pending = super::parts::pending(&fs_root, &choices);
+    let servers = dns_servers(&options.android_app);
+
+    if same_overlay && parts_pending.is_empty() {
+        apply_guest_overlay(&fs_root, &overlay, &digest);
+        write_resolv_conf(&fs_root, &servers);
+        super::parts::install(&fs_root, &choices);
+        return None;
+    }
+
+    let sender = options.mpsc_sender.clone();
+    Some(thread::spawn(move || {
+        sender
+            .send(SetupMessage::Progress(
+                "Installing the Linux files that came with this update".to_string(),
+            ))
+            .unwrap_or(());
+        apply_guest_overlay(&fs_root, &overlay, &digest);
+        write_resolv_conf(&fs_root, &servers);
+        for name in &parts_pending {
+            sender
+                .send(SetupMessage::Progress(format!("Downloading {name}")))
+                .unwrap_or(());
+        }
+        super::parts::install(&fs_root, &choices);
+    }))
+}
+
+/// Applies the overlay and records which one it was, so the next start can tell whether the work
+/// ahead of it is a no-op walk or an update's worth of extraction.
+fn apply_guest_overlay(fs_root: &Path, overlay: &[u8], digest: &str) {
+    match install_guest_overlay(fs_root, overlay) {
+        Ok(()) => {
+            if let Some(parent) = fs_root.join(OVERLAY_STAMP).parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Err(error) = fs::write(fs_root.join(OVERLAY_STAMP), digest) {
+                log::error!("Guest overlay: stamp not written: {error}");
+            }
+        }
         Err(error) => log::error!("Failed to install the guest overlay: {error}"),
     }
-    write_resolv_conf(fs_root, &dns_servers(&options.android_app));
-    super::parts::install(fs_root, &get_application_context().local_config.choices);
-    None
 }
 
 fn read_asset(android_app: &AndroidApp, name: &str) -> std::io::Result<Vec<u8>> {
