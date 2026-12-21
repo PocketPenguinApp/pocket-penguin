@@ -1,0 +1,9 @@
+Fixes a black screen after a Linux update
+
+A Linux update in December replaced a system library the GPU driver was built
+against, so the driver stopped loading: no 3D, KWin crashed, no desktop.
+Pocket Penguin now repairs that itself at every start, and falls back to
+software rendering, with the reason logged, when it cannot.
+
+The first start after an app update shows a progress bar instead of a black
+screen, and About carries the project's links.
