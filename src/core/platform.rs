@@ -1,0 +1,794 @@
+//! Which distribution and which desktop Pocket Penguin installs, and what that pair is called.
+//!
+//! Design and the reasoning behind it: `docs/platforms.md`. In short, a **platform** is a
+//! [`Base`] (the root filesystem and its package manager) plus a [`Session`] (the desktop),
+//! and a [`PackageSet`] says what that pair needs installed. Everything the app does with a
+//! distribution is read from these tables, so adding one is a table entry plus whatever
+//! distribution-shaped stages it needs in `android::proot::distro`, never a new `if` in the
+//! middle of setup.
+//!
+//! This module is **pure data and string work on purpose**: no Android, no filesystem, no
+//! network, so `scripts/test-core` can check the whole registry on a PC in a second. The paths
+//! it names are guest paths; resolving them against a rootfs is the caller's job.
+//!
+//! Phase 1 (`docs/platforms.md` §9) registers exactly what Pocket Penguin shipped before this
+//! existed — Arch Linux ARM with Xfce or Plasma Mobile — and nothing else. The tests assert that
+//! the commands it renders are byte for byte the ones `core::config` has always used, which is
+//! what makes the refactor provable rather than hopeful.
+
+use crate::core::packages::PackageKind;
+
+/// Which C library a base is built against, and therefore which build of our own Linux-side
+/// programs (Turnip, the shims, the keyboard bridge) applies to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Libc {
+    Glibc,
+    Musl,
+}
+
+impl Libc {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Glibc => "glibc",
+            Self::Musl => "musl",
+        }
+    }
+}
+
+/// How a session reaches the screen, which decides whether it can work at all under PRoot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hosting {
+    /// A nested Wayland compositor, a plain client of ours: KWin, gamescope. Proven.
+    Nested,
+    /// An X11 or wlroots-hosted desktop inside labwc: Xfce, and later MATE or Cinnamon.
+    LabwcHosted,
+    /// Wants a seat and a login session (systemd-logind): GNOME, COSMIC. Unproven under PRoot —
+    /// nothing may be registered with this until the spike in `docs/platforms.md` §2 says so.
+    NeedsSeat,
+}
+
+/// What a base can offer beyond a desktop. A capability that is false must be shown as
+/// unavailable with its reason, never silently accepted and then quietly skipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Valve's Steam client and x86 games through FEX. Needs our gamescope package, which exists
+    /// as a pacman package only (`guest/pkgbuilds/gamescope`).
+    pub steam: bool,
+}
+
+/// A root filesystem: where it comes from, and how packages are managed inside it.
+#[derive(Debug, Clone, Copy)]
+pub struct Base {
+    /// Short id, used in `files/platform`, in part names and in the settings.
+    pub id: &'static str,
+    /// What the distribution calls itself.
+    pub name: &'static str,
+    /// Where the rootfs archive lives. Pinned per app version.
+    pub rootfs_url: &'static str,
+    /// The archive's sha256, or empty where there is none to check against yet.
+    ///
+    /// Arch's is empty because the app has never checked it: the download is retried until it
+    /// extracts, which catches corruption but not substitution. Every base added from now on
+    /// pins a checksum, and Arch's is a follow-up (`docs/platforms.md` §9, Phase 2).
+    pub rootfs_sha256: &'static str,
+    /// What the downloaded archive is called under the app's files directory while it is being
+    /// fetched. Arch's name is historical and kept: a user part-way through a download keeps it
+    /// across this change instead of fetching half a gigabyte again.
+    pub rootfs_archive_file: &'static str,
+    /// The single directory the archive unpacks to, which is then renamed to the guest root. A
+    /// base whose archive has no such directory needs the extract stage taught about it.
+    pub rootfs_top_dir: &'static str,
+    /// Where the rootfs lives under the app's files directory.
+    ///
+    /// Arch's is the bare `arch`, not `roots/arch`, and must stay that way forever: PRoot bakes
+    /// absolute host paths into the filesystem it manages (`link2symlink`), so moving an
+    /// installed rootfs means relinking every symlink in it (`scripts/device/ld-move-install`).
+    pub root_dir: &'static str,
+    pub libc: Libc,
+    pub packages: PackageKind,
+    pub capabilities: Capabilities,
+}
+
+/// How a session's environment is assembled. Two shapes, because the two sessions we ship differ:
+/// the Xfce session is started by the app with the environment on the command line, while the
+/// Plasma Mobile script exports its own (it needs far more than a line's worth).
+#[derive(Debug, Clone, Copy)]
+pub enum Launch {
+    /// The app exports the shared environment, names the desktop, and runs the command.
+    WithEnvironment {
+        /// `XDG_CURRENT_DESKTOP`.
+        desktop: &'static str,
+        command: &'static str,
+    },
+    /// The command sets up its own environment; the app just runs it.
+    SelfContained { command: &'static str },
+}
+
+/// A desktop.
+#[derive(Debug, Clone, Copy)]
+pub struct Session {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub hosting: Hosting,
+    /// The default for `input.native_touch`: touches arrive as touches for touch-first shells,
+    /// and as a mouse pointer for desktops that expect one.
+    pub native_touch: bool,
+    /// The argument `localdesktop-appearance` takes for this session.
+    pub appearance: &'static str,
+    pub launch: Launch,
+    /// Roughly how many processes the session runs, for the child-process-limit warning: Android
+    /// kills the lot above its cap (see `ChildProcessLimit`). A hint for wording, not a promise.
+    pub heavy: bool,
+}
+
+/// What one (base, session) pair needs installed.
+#[derive(Debug, Clone, Copy)]
+pub struct PackageSet {
+    pub base: &'static str,
+    pub session: &'static str,
+    /// Everything to install.
+    pub install: &'static [&'static str],
+    /// What must be present for the pair to count as installed already. A subset of `install`
+    /// expanded to the binaries that actually matter: group packages (`xfce4`) are not reported
+    /// as installed by a query, so the group's members are listed instead.
+    pub check: &'static [&'static str],
+}
+
+/// What a pair is called where the two have a name of their own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    /// The name to show, e.g. "Kubuntu".
+    pub label: String,
+    /// Which of the icons the APK ships (see `docs/platforms.md` §7). `tux` is Pocket Penguin's
+    /// own, and stays the default.
+    pub icon: &'static str,
+    /// True where `label` is a name the distribution itself uses for this pair, false where we
+    /// built it from the two names. Only a real edition name should be offered as an identity.
+    pub official: bool,
+}
+
+/// A resolved platform: what the rest of the app consumes.
+#[derive(Debug, Clone, Copy)]
+pub struct Platform {
+    pub base: &'static Base,
+    pub session: &'static Session,
+    pub packages: &'static PackageSet,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The registry. Phase 1: exactly what shipped before, nothing more.
+// ---------------------------------------------------------------------------------------------
+
+const ARCH: Base = Base {
+    id: "arch",
+    name: "Arch Linux ARM",
+    // The archive proot-distro publishes; the same release carries alpine, debian, fedora and
+    // ubuntu aarch64 rootfs archives, which is what makes the other bases reachable at all.
+    rootfs_url: "https://github.com/termux/proot-distro/releases/download/v4.29.0/archlinux-aarch64-pd-v4.29.0.tar.xz",
+    rootfs_sha256: "",
+    // Both names are what the app has always used on disk, kept so a user part-way through a
+    // download or an extract is not made to start again by this refactor.
+    rootfs_archive_file: "archlinux-fs.tar.xz",
+    rootfs_top_dir: "archlinux-aarch64",
+    root_dir: "arch",
+    libc: Libc::Glibc,
+    packages: PackageKind::Pacman,
+    capabilities: Capabilities { steam: true },
+};
+
+static BASES: &[Base] = &[ARCH];
+
+const XFCE: Session = Session {
+    id: "xfce",
+    name: "Xfce",
+    hosting: Hosting::LabwcHosted,
+    native_touch: false,
+    appearance: "xfce",
+    launch: Launch::WithEnvironment {
+        desktop: "XFCE",
+        command: "/usr/local/bin/startxfce4-localdesktop",
+    },
+    heavy: false,
+};
+
+const PLASMA_MOBILE: Session = Session {
+    id: "plasma-mobile",
+    name: "Plasma Mobile",
+    hosting: Hosting::Nested,
+    native_touch: true,
+    appearance: "plasma",
+    // The script exports a page of environment of its own (Qt, Plasma, GPU, menu prefix), so the
+    // app adds nothing: see guest/managed/usr/local/bin/startplasmamobile-localdesktop.
+    launch: Launch::SelfContained {
+        command: "/usr/local/bin/startplasmamobile-localdesktop",
+    },
+    heavy: true,
+};
+
+static SESSIONS: &[Session] = &[XFCE, PLASMA_MOBILE];
+
+/// Xfce's packages: the list the app has installed since before any of this existed.
+static ARCH_XFCE: PackageSet = PackageSet {
+    base: "arch",
+    session: "xfce",
+    install: &[
+        "noto-fonts",
+        "noto-fonts-cjk",
+        "python-gobject",
+        "xfce4",
+        "labwc",
+        "wlr-randr",
+        "xorg-xwayland",
+        "xdg-desktop-portal",
+        "xdg-desktop-portal-gtk",
+        "squeekboard",
+        "firefox",
+        "evince",
+        "pipewire",
+        "pipewire-audio",
+        "pipewire-alsa",
+        "wl-clipboard",
+    ],
+    // `xfce4` is a group, which a query never reports as installed, so its members stand in.
+    check: &[
+        "noto-fonts",
+        "xfce4-session",
+        "xfce4-panel",
+        "xfce4-settings",
+        "xfce4-terminal",
+        "thunar",
+        "xfdesktop",
+        "xfconf",
+        "labwc",
+        "wlr-randr",
+        "xorg-xwayland",
+        "xdg-desktop-portal",
+        "xdg-desktop-portal-gtk",
+        "squeekboard",
+        "firefox",
+        "evince",
+        "pipewire",
+        "pipewire-audio",
+        "pipewire-alsa",
+        "wl-clipboard",
+    ],
+};
+
+/// Plasma Mobile's packages, from `localdesktop-install-plasma-mobile`, which this replaces.
+/// `pipewire-pulse` is here because the app runs its own PipeWire and holds the guest's, and a
+/// held package is never pulled in as a dependency (plasma-pa needs it).
+static ARCH_PLASMA_MOBILE: PackageSet = PackageSet {
+    base: "arch",
+    session: "plasma-mobile",
+    install: &[
+        "plasma-mobile",
+        "plasma-nano",
+        "plasma-settings",
+        "plasma-keyboard",
+        "plasma-integration",
+        "breeze",
+        "breeze-gtk",
+        "breeze-icons",
+        "qqc2-breeze-style",
+        "kde-gtk-config",
+        "qt6-wayland",
+        "qt6ct",
+        "angelfish",
+        "index-fm",
+        "kasts",
+        "kclock",
+        "koko",
+        "kweather",
+        "qmlkonsole",
+        "noto-fonts-emoji",
+        "noto-fonts-cjk",
+        "vulkan-icd-loader",
+        "vulkan-tools",
+        "mesa-utils",
+        "python-gobject",
+        "pipewire-pulse",
+    ],
+    check: &["plasma-mobile", "plasma-nano", "plasma-settings", "breeze", "qt6-wayland"],
+};
+
+static PACKAGE_SETS: &[&PackageSet] = &[&ARCH_XFCE, &ARCH_PLASMA_MOBILE];
+
+/// Pairs with a name of their own. Everything not listed falls back to "<Base> + <Session>".
+/// Each entry's name must be one the project itself uses; see `docs/platforms.md` §3 and §7 for
+/// why inventing one is worse than having none.
+static EDITIONS: &[(&str, &str, &str, &str)] = &[
+    // (base, session, label, icon)
+    ("arch", "xfce", "Arch Linux ARM", "arch"),
+    ("arch", "plasma-mobile", "Arch Linux ARM", "arch"),
+];
+
+/// The platform a fresh install gets if nothing is chosen: what the app has always installed.
+pub const DEFAULT_BASE: &str = "arch";
+pub const DEFAULT_SESSION: &str = "xfce";
+
+/// Under the app's files directory: which platform this install is. Written when a platform is
+/// installed, read at every start before anything else, because the rootfs path depends on it.
+pub const MARKER_FILE: &str = "platform";
+
+/// The same answer inside the guest, for the session and package scripts that need to know which
+/// distribution they are running on. Written next to the consent choices on every start.
+pub const GUEST_MARKER_FILE: &str = "etc/localdesktop/platform";
+
+/// Pocket Penguin's own name and icon, the default identity and the fallback for every pair.
+pub const DEFAULT_IDENTITY_LABEL: &str = "Pocket Penguin";
+pub const DEFAULT_IDENTITY_ICON: &str = "tux";
+
+// ---------------------------------------------------------------------------------------------
+// Lookups
+// ---------------------------------------------------------------------------------------------
+
+pub fn bases() -> &'static [Base] {
+    BASES
+}
+
+pub fn base(id: &str) -> Option<&'static Base> {
+    BASES.iter().find(|base| base.id == id)
+}
+
+pub fn session(id: &str) -> Option<&'static Session> {
+    SESSIONS.iter().find(|session| session.id == id)
+}
+
+/// The sessions this base can run, which is exactly the ones it has a package set for. A pair
+/// without a package set is a pair nobody has run on a phone, and must not be offered.
+pub fn sessions_for(base_id: &str) -> Vec<&'static Session> {
+    SESSIONS
+        .iter()
+        .filter(|session| package_set(base_id, session.id).is_some())
+        .collect()
+}
+
+pub fn package_set(base_id: &str, session_id: &str) -> Option<&'static PackageSet> {
+    PACKAGE_SETS
+        .iter()
+        .copied()
+        .find(|set| set.base == base_id && set.session == session_id)
+}
+
+/// The one entry point: a pair, or nothing. Callers fall back to the installed platform, never to
+/// a guess.
+pub fn resolve(base_id: &str, session_id: &str) -> Option<Platform> {
+    Some(Platform {
+        base: base(base_id)?,
+        session: session(session_id)?,
+        packages: package_set(base_id, session_id)?,
+    })
+}
+
+impl Platform {
+    /// What this pair is called, and which icon goes with it.
+    pub fn identity(&self) -> Identity {
+        if let Some((_, _, label, icon)) = EDITIONS
+            .iter()
+            .find(|(base, session, _, _)| *base == self.base.id && *session == self.session.id)
+        {
+            return Identity { label: (*label).to_string(), icon, official: true };
+        }
+        Identity {
+            label: format!("{} + {}", self.base.name, self.session.name),
+            icon: DEFAULT_IDENTITY_ICON,
+            official: false,
+        }
+    }
+
+    /// The command that starts the desktop, with the shared environment the app provides: the
+    /// compositor's socket and the host PipeWire's sockets, which come from `core::config` so
+    /// there is one definition of each.
+    pub fn launch_command(
+        &self,
+        pipewire_runtime_dir: &str,
+        pulse_server: &str,
+        wayland_socket: &str,
+    ) -> String {
+        match self.session.launch {
+            Launch::SelfContained { command } => command.to_string(),
+            Launch::WithEnvironment { desktop, command } => format!(
+                "export PIPEWIRE_RUNTIME_DIR={pipewire_runtime_dir} PULSE_SERVER={pulse_server}; \
+                 XDG_RUNTIME_DIR=/tmp WAYLAND_DISPLAY={wayland_socket} XDG_SESSION_TYPE=wayland \
+                 XDG_CURRENT_DESKTOP={desktop} {command} 2>&1"
+            ),
+        }
+    }
+
+    /// The command that installs everything this pair needs.
+    pub fn install_command(&self) -> String {
+        self.base.packages.install(self.packages.install)
+    }
+
+    /// The command that succeeds only if this pair is installed already.
+    pub fn check_command(&self) -> String {
+        self.base.packages.check(self.packages.check)
+    }
+
+    /// `files/platform`, and `/etc/localdesktop/platform` in the guest: one line, two words.
+    pub fn marker(&self) -> String {
+        format!("{} {}\n", self.base.id, self.session.id)
+    }
+}
+
+/// Reads a `files/platform` marker. Anything unknown gives `None`, so a damaged file falls back
+/// to the installed platform rather than to a wrong one.
+pub fn parse_marker(text: &str) -> Option<Platform> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with('#'))?;
+    let mut words = line.split_whitespace();
+    let (base_id, session_id) = (words.next()?, words.next()?);
+    if words.next().is_some() {
+        return None;
+    }
+    resolve(base_id, session_id)
+}
+
+/// When a setup stage applies. A stage that touches one package manager's own files must say so
+/// here: on a base that has no such files it would, at best, write something nothing reads.
+///
+/// This is data rather than an `if` inside the stage so the stage list reads as the answer to
+/// "what runs on this platform", and so the progress the user sees counts only the stages that
+/// will actually run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Requires {
+    /// Every guest.
+    AnyGuest,
+    /// Only a guest whose packages this manages.
+    Packages(PackageKind),
+    /// Only this session.
+    Session(&'static str),
+}
+
+impl Requires {
+    pub fn applies(self, platform: &Platform) -> bool {
+        match self {
+            Self::AnyGuest => true,
+            Self::Packages(kind) => platform.base.packages == kind,
+            Self::Session(id) => platform.session.id == id,
+        }
+    }
+}
+
+/// Which platform this start runs, decided before anything touches the filesystem.
+///
+/// The order matters and is the whole of the migration story in `docs/platforms.md` §6:
+///
+/// 1. **The guest's own config decides the session**, whenever it names one. Choosing a session by
+///    pointing `localdesktop.toml` at it is how Plasma Mobile has always been installed, and it
+///    stays authoritative: a user who edits that file gets what they asked for, marker or not.
+/// 2. **The marker**, where a platform-aware version has installed something.
+/// 3. **A pre-registry install.** Every install made before this existed is Arch at the historical
+///    `files/arch` path. Such an install must keep running exactly as it did, which is why it wins
+///    over anything the user may have picked since: nothing is reinstalled behind their back.
+/// 4. **What the user chose** on the consent screen, for a first install.
+/// 5. **The default**, Arch with Xfce, when they have not been asked yet.
+///
+/// `guest_config` is the text of the guest's config file, or `None` when the rootfs isn't there.
+pub fn for_start(
+    marker: Option<&str>,
+    guest_config: Option<&str>,
+    chosen: Option<(&str, &str)>,
+) -> Platform {
+    let marked = marker.and_then(parse_marker);
+    let base = marked
+        .map(|platform| platform.base)
+        // A rootfs with a config but no marker is an install from before platforms existed.
+        .or_else(|| guest_config.and(base(DEFAULT_BASE)))
+        .or_else(|| chosen.and_then(|(base_id, _)| base(base_id)))
+        .or_else(|| base(DEFAULT_BASE))
+        .expect("the default base must be in the registry");
+    let session = guest_config
+        .and_then(|config| session_from_guest_config(config, base.id))
+        .or_else(|| marked.map(|platform| platform.session))
+        .or_else(|| chosen.and_then(|(_, session_id)| session(session_id)))
+        .filter(|session| package_set(base.id, session.id).is_some())
+        .or_else(|| session(DEFAULT_SESSION))
+        .expect("the default session must be in the registry");
+    let packages = package_set(base.id, session.id)
+        .or_else(|| package_set(DEFAULT_BASE, DEFAULT_SESSION))
+        .expect("the default platform must be in the registry");
+    Platform { base, session, packages }
+}
+
+/// The session a guest config selects, by the launch command it sets.
+///
+/// Only the `launch` value is read, never the rest of the file: the Plasma Mobile config carries a
+/// comment telling the user how to go back to Xfce, and matching on the whole text would read that
+/// as a vote for Xfce. The match is on the program's name, not its full path, because the session
+/// scripts are on `PATH` and a hand-edited config may name one without `/usr/local/bin/`.
+pub fn session_from_guest_config(config: &str, base_id: &str) -> Option<&'static Session> {
+    let launch = config
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .find_map(|line| {
+            let value = line.strip_prefix("launch")?.trim_start().strip_prefix('=')?;
+            let quoted = value.trim().trim_matches('"');
+            (!quoted.is_empty()).then_some(quoted.to_string())
+        })?;
+    SESSIONS
+        .iter()
+        .filter(|session| package_set(base_id, session.id).is_some())
+        .find(|session| {
+            let command = match session.launch {
+                Launch::SelfContained { command } => command,
+                Launch::WithEnvironment { command, .. } => command,
+            };
+            let program = command.rsplit('/').next().unwrap_or(command);
+            launch.contains(program)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arch_xfce() -> Platform {
+        resolve("arch", "xfce").expect("arch + xfce must exist")
+    }
+
+    // --- the registry holds together ---
+
+    #[test]
+    fn ids_are_unique() {
+        for (i, base) in BASES.iter().enumerate() {
+            assert!(!BASES[..i].iter().any(|other| other.id == base.id), "base {}", base.id);
+            assert!(!base.id.is_empty() && !base.id.contains(' '));
+        }
+        for (i, session) in SESSIONS.iter().enumerate() {
+            assert!(
+                !SESSIONS[..i].iter().any(|other| other.id == session.id),
+                "session {}",
+                session.id
+            );
+            assert!(!session.id.is_empty() && !session.id.contains(' '));
+        }
+    }
+
+    #[test]
+    fn every_package_set_names_a_real_pair() {
+        for set in PACKAGE_SETS {
+            assert!(base(set.base).is_some(), "unknown base {}", set.base);
+            assert!(session(set.session).is_some(), "unknown session {}", set.session);
+            assert!(!set.install.is_empty(), "{} + {} installs nothing", set.base, set.session);
+            assert!(!set.check.is_empty(), "{} + {} checks nothing", set.base, set.session);
+        }
+    }
+
+    #[test]
+    fn every_package_name_is_shell_safe() {
+        for set in PACKAGE_SETS {
+            for name in set.install.iter().chain(set.check.iter()) {
+                assert!(PackageKind::valid_name(name), "{}: {name:?}", set.base);
+            }
+        }
+    }
+
+    #[test]
+    fn every_session_offered_is_one_we_have_run() {
+        // Nothing may claim a seat until the GNOME spike says it works (docs/platforms.md §2).
+        for session in SESSIONS {
+            assert_ne!(session.hosting, Hosting::NeedsSeat, "{} is unproven", session.id);
+        }
+    }
+
+    #[test]
+    fn the_default_platform_resolves() {
+        assert!(resolve(DEFAULT_BASE, DEFAULT_SESSION).is_some());
+    }
+
+    #[test]
+    fn arch_keeps_its_legacy_directory() {
+        // Changing this orphans every existing install: PRoot bakes absolute paths into the rootfs.
+        assert_eq!(base("arch").unwrap().root_dir, "arch");
+    }
+
+    #[test]
+    fn unknown_pairs_resolve_to_nothing() {
+        assert!(resolve("arch", "gnome").is_none());
+        assert!(resolve("ubuntu", "xfce").is_none());
+        assert!(resolve("", "").is_none());
+    }
+
+    #[test]
+    fn sessions_are_listed_only_where_a_package_set_exists() {
+        let ids: Vec<_> = sessions_for("arch").iter().map(|session| session.id).collect();
+        assert_eq!(ids, ["xfce", "plasma-mobile"]);
+        assert!(sessions_for("ubuntu").is_empty());
+    }
+
+    // --- Phase 1's whole point: the commands do not change ---
+
+    /// Byte for byte `config::default_install()`.
+    #[test]
+    fn xfce_install_command_is_unchanged() {
+        assert_eq!(
+            arch_xfce().install_command(),
+            "stdbuf -oL pacman -Syu --needed --noconfirm --noprogressbar noto-fonts \
+             noto-fonts-cjk python-gobject xfce4 labwc wlr-randr xorg-xwayland \
+             xdg-desktop-portal xdg-desktop-portal-gtk squeekboard firefox evince pipewire \
+             pipewire-audio pipewire-alsa wl-clipboard"
+        );
+    }
+
+    /// Byte for byte `config::default_check()`.
+    #[test]
+    fn xfce_check_command_is_unchanged() {
+        assert_eq!(
+            arch_xfce().check_command(),
+            "pacman -Q noto-fonts && pacman -Q xfce4-session && pacman -Q xfce4-panel && \
+             pacman -Q xfce4-settings && pacman -Q xfce4-terminal && pacman -Q thunar && \
+             pacman -Q xfdesktop && pacman -Q xfconf && pacman -Q labwc && pacman -Q wlr-randr && \
+             pacman -Q xorg-xwayland && pacman -Q xdg-desktop-portal && \
+             pacman -Q xdg-desktop-portal-gtk && pacman -Q squeekboard && pacman -Q firefox && \
+             pacman -Q evince && pacman -Q pipewire && pacman -Q pipewire-audio && \
+             pacman -Q pipewire-alsa && pacman -Q wl-clipboard"
+        );
+    }
+
+    /// Byte for byte `config::default_launch()`, with the constants it uses.
+    #[test]
+    fn xfce_launch_command_is_unchanged() {
+        assert_eq!(
+            arch_xfce().launch_command("/tmp", "unix:/tmp/pulse/native", "wayland-0"),
+            "export PIPEWIRE_RUNTIME_DIR=/tmp PULSE_SERVER=unix:/tmp/pulse/native; \
+             XDG_RUNTIME_DIR=/tmp WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland \
+             XDG_CURRENT_DESKTOP=XFCE /usr/local/bin/startxfce4-localdesktop 2>&1"
+        );
+    }
+
+    /// Byte for byte what `localdesktop-install-plasma-mobile` writes into localdesktop.toml.
+    #[test]
+    fn plasma_mobile_launch_command_is_unchanged() {
+        let platform = resolve("arch", "plasma-mobile").unwrap();
+        assert_eq!(
+            platform.launch_command("/tmp", "unix:/tmp/pulse/native", "wayland-0"),
+            "/usr/local/bin/startplasmamobile-localdesktop"
+        );
+        assert!(platform.session.native_touch, "Plasma Mobile is touch-first");
+    }
+
+    // --- identity ---
+
+    #[test]
+    fn a_pair_with_a_name_uses_it() {
+        let identity = arch_xfce().identity();
+        assert_eq!(identity.label, "Arch Linux ARM");
+        assert!(identity.official);
+    }
+
+    #[test]
+    fn every_edition_names_a_real_pair() {
+        for (base_id, session_id, label, icon) in EDITIONS {
+            assert!(resolve(base_id, session_id).is_some(), "{base_id} + {session_id}");
+            assert!(!label.is_empty() && !icon.is_empty());
+        }
+    }
+
+    // --- the marker file ---
+
+    #[test]
+    fn marker_round_trips() {
+        for base in BASES {
+            for session in sessions_for(base.id) {
+                let platform = resolve(base.id, session.id).unwrap();
+                let read = parse_marker(&platform.marker()).expect("marker must parse");
+                assert_eq!(read.base.id, base.id);
+                assert_eq!(read.session.id, session.id);
+            }
+        }
+    }
+
+    #[test]
+    fn marker_ignores_comments_and_blank_lines() {
+        let read = parse_marker("# written by Pocket Penguin\n\narch plasma-mobile\n").unwrap();
+        assert_eq!(read.session.id, "plasma-mobile");
+    }
+
+    #[test]
+    fn a_damaged_marker_is_no_marker() {
+        for text in ["", "arch", "arch xfce extra", "ubuntu xfce", "arch gnome", "   \n"] {
+            assert!(parse_marker(text).is_none(), "{text:?} should not parse");
+        }
+    }
+
+    // --- which platform a start runs (docs/platforms.md §6) ---
+
+    /// An Xfce install from before any of this existed keeps running Xfce, untouched.
+    #[test]
+    fn a_pre_registry_xfce_install_is_recognised() {
+        let platform = for_start(None, Some("[user]\nusername = \"root\"\n"), None);
+        assert_eq!(platform.base.id, "arch");
+        assert_eq!(platform.session.id, "xfce");
+        assert_eq!(platform.base.root_dir, "arch");
+    }
+
+    /// And so does a Plasma Mobile one, which is recorded nowhere but in its launch command.
+    #[test]
+    fn a_pre_registry_plasma_mobile_install_is_recognised() {
+        let config = "[command]\nlaunch = \"/usr/local/bin/startplasmamobile-localdesktop\"\n\
+                      \n[input]\nnative_touch = true\n";
+        assert_eq!(for_start(None, Some(config), None).session.id, "plasma-mobile");
+    }
+
+    /// An existing install outranks a later choice: nothing is reinstalled behind the user's back.
+    #[test]
+    fn an_existing_install_outranks_a_choice() {
+        let installed = for_start(None, Some("launch = \"startplasmamobile-localdesktop\""), Some(("arch", "xfce")));
+        assert_eq!(installed.session.id, "plasma-mobile");
+        let marked = for_start(Some("arch xfce\n"), None, Some(("arch", "plasma-mobile")));
+        assert_eq!(marked.session.id, "xfce");
+    }
+
+    /// With nothing installed, the choice is used; with no choice either, the historical default.
+    #[test]
+    fn a_first_install_follows_the_choice_then_the_default() {
+        assert_eq!(for_start(None, None, Some(("arch", "plasma-mobile"))).session.id, "plasma-mobile");
+        let default = for_start(None, None, None);
+        assert_eq!((default.base.id, default.session.id), (DEFAULT_BASE, DEFAULT_SESSION));
+    }
+
+    /// Nothing may leave a start without a platform, however damaged the inputs are.
+    #[test]
+    fn for_start_always_answers() {
+        let nonsense = [
+            (Some("mint cinnamon"), None, Some(("pop", "cosmic"))),
+            (Some(""), Some(""), None),
+            (None, None, Some(("", ""))),
+        ];
+        for (marker, config, chosen) in nonsense {
+            let platform = for_start(marker, config, chosen);
+            assert!(resolve(platform.base.id, platform.session.id).is_some());
+        }
+    }
+
+    /// The regression the marker could cause: once the app writes `arch plasma-mobile`, a user who
+    /// edits `localdesktop.toml` back to Xfce — the documented way to change session — must still
+    /// get Xfce, or the session, its touch mode and its appearance would disagree with what is
+    /// actually running.
+    #[test]
+    fn the_guest_config_outranks_the_marker() {
+        let back_to_xfce = "[command]\nlaunch = \"/usr/local/bin/startxfce4-localdesktop\"\n";
+        let platform = for_start(Some("arch plasma-mobile\n"), Some(back_to_xfce), None);
+        assert_eq!(platform.session.id, "xfce");
+    }
+
+    /// The Plasma Mobile config tells the user, in a comment, how to go back to Xfce. Reading the
+    /// whole file instead of the `launch` value would take that comment for the answer.
+    #[test]
+    fn a_comment_about_xfce_does_not_select_xfce() {
+        let config = "# Written by localdesktop-install-plasma-mobile; delete this file to go \
+                      back to the app's Xfce default.\n\
+                      [command]\n\
+                      # Plasma Mobile (KWin + mobile shell).\n\
+                      launch = \"/usr/local/bin/startplasmamobile-localdesktop\"\n";
+        assert_eq!(session_from_guest_config(config, "arch").map(|s| s.id), Some("plasma-mobile"));
+    }
+
+    #[test]
+    fn a_guest_config_without_a_launch_command_selects_nothing() {
+        for config in [
+            "[user]\nusername = \"root\"\n",
+            "",
+            "# launch = \"/usr/local/bin/startplasmamobile-localdesktop\"\n",
+            "[command]\nlaunch = \"\"\n",
+            "[command]\nlaunch = \"/usr/local/bin/startsomethingelse\"\n",
+        ] {
+            assert_eq!(session_from_guest_config(config, "arch").map(|s| s.id), None, "{config:?}");
+        }
+    }
+
+    // --- which stages a platform runs ---
+
+    #[test]
+    fn stage_requirements_follow_the_platform() {
+        let xfce = arch_xfce();
+        let mobile = resolve("arch", "plasma-mobile").unwrap();
+        assert!(Requires::AnyGuest.applies(&xfce));
+        assert!(Requires::Packages(PackageKind::Pacman).applies(&xfce));
+        assert!(!Requires::Packages(PackageKind::Apt).applies(&xfce));
+        assert!(Requires::Session("xfce").applies(&xfce));
+        assert!(!Requires::Session("xfce").applies(&mobile));
+        assert!(Requires::Session("plasma-mobile").applies(&mobile));
+    }
+}
