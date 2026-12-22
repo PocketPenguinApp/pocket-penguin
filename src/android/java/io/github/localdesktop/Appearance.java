@@ -71,7 +71,7 @@ final class Appearance {
 
     /** Writes what the desktop should be now; nothing before Linux is set up. */
     static void write(Context context, Configuration config) {
-        File dir = new File(context.getFilesDir(), "arch/etc/localdesktop");
+        File dir = GuestFiles.path(context, "etc/localdesktop");
         if (!dir.isDirectory()) {
             return;
         }

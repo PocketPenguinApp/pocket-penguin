@@ -20,7 +20,7 @@
 //! drawn on some frames only and its controls then took touches invisibly).
 
 use crate::android::app::controller_slots;
-use crate::core::config::arch_fs_root;
+use crate::core::config::guest_root;
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::texture::{TextureBuffer, TextureRenderElement};
 use smithay::backend::renderer::element::Kind;
@@ -316,7 +316,7 @@ fn by_label(keycode: u32) -> u32 {
 }
 
 fn guest(path: &str) -> PathBuf {
-    PathBuf::from(arch_fs_root()).join(path.trim_start_matches('/'))
+    PathBuf::from(guest_root()).join(path.trim_start_matches('/'))
 }
 
 impl Gamepad {

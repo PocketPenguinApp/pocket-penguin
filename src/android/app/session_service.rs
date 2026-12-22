@@ -2,7 +2,7 @@
 //! See `SessionService.java`.
 
 use crate::android::proot::setup::write_resolv_conf;
-use crate::core::config::arch_fs_root;
+use crate::core::config::guest_root;
 use jni::objects::{JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::jobject;
 use jni::JNIEnv;
@@ -65,7 +65,7 @@ pub extern "system" fn Java_io_github_localdesktop_SessionService_nativeDnsServe
         Ok(all)
     };
     match read(&mut env) {
-        Ok(servers) => write_resolv_conf(Path::new(arch_fs_root()), &servers),
+        Ok(servers) => write_resolv_conf(Path::new(guest_root()), &servers),
         Err(error) => {
             log::warn!("Failed to read the new DNS servers: {error}");
             let _ = env.exception_clear();

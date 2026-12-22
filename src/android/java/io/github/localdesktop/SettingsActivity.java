@@ -234,7 +234,7 @@ public final class SettingsActivity extends Activity {
     private String updateStatus() {
         JSONObject state;
         try {
-            File file = new File(getFilesDir(), "arch/var/lib/localdesktop-update/state.json");
+            File file = GuestFiles.path(this, "var/lib/localdesktop-update/state.json");
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (InputStream in = new FileInputStream(file)) {
                 byte[] buffer = new byte[4096];

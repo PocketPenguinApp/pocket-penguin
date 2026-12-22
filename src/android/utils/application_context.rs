@@ -1,14 +1,20 @@
 use crate::{
     android::utils::{ndk::run_in_jvm, settings},
-    core::config::{apply_guest_config, arch_fs_root, init_arch_fs_root, LocalConfig, CONFIG_FILE},
+    core::config::{apply_guest_config, guest_root, init_guest_root, LocalConfig, CONFIG_FILE},
+    core::platform,
 };
 use jni::{
     objects::{JObject, JString},
     JNIEnv, JavaVM,
 };
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use winit::platform::android::activity::AndroidApp;
+
+/// Where an install made before platforms existed keeps its rootfs, which is also Arch's
+/// `root_dir` and must stay so (see `core::config::init_guest_root`).
+const LEGACY_ARCH_ROOT_DIR: &str = "arch";
 
 #[derive(Debug, Clone)]
 pub struct ApplicationContext {
@@ -16,6 +22,8 @@ pub struct ApplicationContext {
     pub data_dir: PathBuf,
     pub native_library_dir: PathBuf,
     pub local_config: LocalConfig,
+    /// The distribution and desktop this start runs (`core::platform`).
+    pub platform: platform::Platform,
     pub permission_all_files_access: bool,
 }
 
@@ -32,20 +40,30 @@ impl ApplicationContext {
         let cache_dir = Self::get_path(&mut env, &activity, "getCacheDir");
         let data_dir = Self::get_path(&mut env, &activity, "getFilesDir");
         let native_library_dir = Self::get_native_library_dir(&mut env, &activity);
-        init_arch_fs_root(&data_dir);
-        // libxkbcommon is built with the owner's (user 0) Arch FS paths, point it at this user's
+        // The settings page in App info. Read before the guest root exists, because which rootfs
+        // that is depends on the platform, and the platform can depend on what was chosen here.
+        let mut local_config = settings::load(&mut env, &activity);
+        let platform = Self::platform_for_start(&data_dir);
+        init_guest_root(&data_dir, platform.base.root_dir);
+        log::info!(
+            "Platform: {} with {} ({}), guest root {}",
+            platform.base.name,
+            platform.session.name,
+            platform.identity().label,
+            guest_root()
+        );
+        // libxkbcommon is built with the owner's (user 0) guest FS paths, point it at this user's
         std::env::set_var(
             "XKB_CONFIG_ROOT",
-            format!("{}/usr/share/X11/xkb", arch_fs_root()),
+            format!("{}/usr/share/X11/xkb", guest_root()),
         );
         std::env::set_var(
             "XLOCALEDIR",
-            format!("{}/usr/share/X11/locale", arch_fs_root()),
+            format!("{}/usr/share/X11/locale", guest_root()),
         );
-        // The settings page in App info, then the guest's own file over it (a guest installer, such
-        // as the Plasma Mobile one, chooses the session there).
-        let mut local_config = settings::load(&mut env, &activity);
-        apply_guest_config(&mut local_config, format!("{}{}", arch_fs_root(), CONFIG_FILE));
+        // The guest's own file over the settings (a guest installer, such as the Plasma Mobile
+        // one, chooses the session there).
+        apply_guest_config(&mut local_config, format!("{}{}", guest_root(), CONFIG_FILE));
         let permission_all_files_access = Self::is_all_files_access_granted(android_app);
 
         {
@@ -57,6 +75,7 @@ impl ApplicationContext {
                 data_dir,
                 native_library_dir,
                 local_config,
+                platform,
                 permission_all_files_access,
             });
             log::info!(
@@ -64,6 +83,26 @@ impl ApplicationContext {
                 context.as_ref().unwrap()
             );
         }
+    }
+
+    /// Which platform this start runs (`core::platform::for_start`). Both files it reads are in
+    /// the app's own storage, and both may be absent: the marker before a platform-aware version
+    /// has installed anything, the guest config before Linux is installed at all.
+    ///
+    /// The pre-registry rootfs is looked for at the historical `files/arch`, not at the current
+    /// platform's directory — that is the point: this is what decides which directory to use.
+    fn platform_for_start(data_dir: &Path) -> platform::Platform {
+        let marker = fs::read_to_string(data_dir.join(platform::MARKER_FILE)).ok();
+        let legacy_root = data_dir.join(LEGACY_ARCH_ROOT_DIR);
+        let legacy_guest_config = legacy_root
+            .join("usr")
+            .is_dir()
+            .then(|| {
+                fs::read_to_string(format!("{}{}", legacy_root.to_string_lossy(), CONFIG_FILE))
+                    // Installed, but with no config of its own: the Xfce default.
+                    .unwrap_or_default()
+            });
+        platform::for_start(marker.as_deref(), legacy_guest_config.as_deref(), None)
     }
 
     fn get_path(env: &mut JNIEnv, activity: &JObject, method: &str) -> PathBuf {

@@ -119,7 +119,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
 static WRITING: Mutex<()> = Mutex::new(());
 
 fn dir() -> PathBuf {
-    PathBuf::from(config::arch_fs_root()).join(DIR)
+    PathBuf::from(config::guest_root()).join(DIR)
 }
 
 /// Starts watching the guest clipboard. Safe to call on every resume.

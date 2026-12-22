@@ -14,8 +14,6 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import java.io.File;
-
 /**
  * The consent screen: what Pocket Penguin may download, asked before it downloads anything. The
  * desktop brings it up while the question is unanswered (`utils::consent`) and waits; nothing is
@@ -37,7 +35,7 @@ public final class ConsentActivity extends Activity {
             getActionBar().hide();
         }
         // An install from before this screen existed already holds Linux.
-        boolean installed = new File(getFilesDir(), "arch/usr").isDirectory();
+        boolean installed = GuestFiles.installed(this);
 
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);

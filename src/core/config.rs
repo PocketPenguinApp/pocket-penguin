@@ -6,17 +6,24 @@ use std::{
     sync::OnceLock,
 };
 
+use crate::core::platform;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-static ARCH_FS_ROOT: OnceLock<String> = OnceLock::new();
+static GUEST_ROOT: OnceLock<String> = OnceLock::new();
 
-/// Decide where the Arch Linux FS lives, from the app's files dir (`Context.getFilesDir()`).
+/// Decide where the guest filesystem lives, from the app's files dir (`Context.getFilesDir()`)
+/// and the chosen platform's directory (`platform::Base::root_dir`).
 ///
 /// `/data/data/<package>` only points at the owner's (user 0) storage, so in a secondary user
 /// or Private Space the FS must live under the files dir Android gives that user instead.
 /// When `/data/data/<package>/files` is this user's files dir, keep that historical path as is,
 /// because PRoot bakes absolute host paths into the FS (e.g. link2symlink).
-pub fn init_arch_fs_root(files_dir: &Path) {
+///
+/// For the same reason Arch's `root_dir` is the bare `arch` and must stay that way: an install
+/// made before platforms existed is at `files/arch`, and moving it means relinking every symlink
+/// in it (`scripts/device/ld-move-install`).
+pub fn init_guest_root(files_dir: &Path, root_dir: &str) {
     let root = files_dir
         .parent()
         .and_then(|app_dir| app_dir.file_name())
@@ -31,24 +38,22 @@ pub fn init_arch_fs_root(files_dir: &Path) {
             }
         })
         .unwrap_or_else(|| files_dir.to_path_buf())
-        .join("arch");
+        .join(root_dir);
     // Only the first call wins, the FS must not move while the app is running
-    let _ = ARCH_FS_ROOT.set(root.to_string_lossy().into_owned());
+    let _ = GUEST_ROOT.set(root.to_string_lossy().into_owned());
 }
 
-/// Absolute host path of the Arch Linux FS, set once at startup by [`init_arch_fs_root`].
+/// Absolute host path of the guest filesystem, set once at startup by [`init_guest_root`].
 #[cfg(not(test))]
-pub fn arch_fs_root() -> &'static str {
-    ARCH_FS_ROOT
+pub fn guest_root() -> &'static str {
+    GUEST_ROOT
         .get()
-        .expect("Arch FS root is not initialized. Please make sure `ApplicationContext::build(&android_app);` is called in `android_main`.")
+        .expect("The guest root is not initialized. Please make sure `ApplicationContext::build(&android_app);` is called in `android_main`.")
 }
 #[cfg(test)]
-pub fn arch_fs_root() -> &'static str {
-    ARCH_FS_ROOT.get_or_init(|| "/data/local/tmp/arch".to_string())
+pub fn guest_root() -> &'static str {
+    GUEST_ROOT.get_or_init(|| "/data/local/tmp/arch".to_string())
 }
-
-pub const ARCH_FS_ARCHIVE: &str = "https://github.com/termux/proot-distro/releases/download/v4.29.0/archlinux-aarch64-pd-v4.29.0.tar.xz";
 
 /// Project homepage, also the online documentation entry point.
 pub const DOCS_HOME_URL: &str = "https://localdesktop.github.io/";
@@ -177,19 +182,29 @@ pub struct CommandConfig {
     pub launch: String,
 }
 
+/// The desktop packages the chosen platform needs, and the check that says they are there
+/// already. Both come from `core::platform`: `default_platform()` is Arch with Xfce, which is
+/// what these three functions spelled out by hand before the registry existed (its tests assert
+/// the rendered commands are unchanged, byte for byte).
+fn default_platform() -> platform::Platform {
+    platform::resolve(platform::DEFAULT_BASE, platform::DEFAULT_SESSION)
+        .expect("the default platform must be in the registry")
+}
+
 fn default_check() -> String {
-    "pacman -Q noto-fonts && pacman -Q xfce4-session && pacman -Q xfce4-panel && pacman -Q xfce4-settings && pacman -Q xfce4-terminal && pacman -Q thunar && pacman -Q xfdesktop && pacman -Q xfconf && pacman -Q labwc && pacman -Q wlr-randr && pacman -Q xorg-xwayland && pacman -Q xdg-desktop-portal && pacman -Q xdg-desktop-portal-gtk && pacman -Q squeekboard && pacman -Q firefox && pacman -Q evince && pacman -Q pipewire && pacman -Q pipewire-audio && pacman -Q pipewire-alsa && pacman -Q wl-clipboard"
-        .to_string()
+    default_platform().check_command()
 }
 
 fn default_install() -> String {
-    "stdbuf -oL pacman -Syu --needed --noconfirm --noprogressbar noto-fonts noto-fonts-cjk python-gobject xfce4 labwc wlr-randr xorg-xwayland xdg-desktop-portal xdg-desktop-portal-gtk squeekboard firefox evince pipewire pipewire-audio pipewire-alsa wl-clipboard"
-        .to_string()
+    default_platform().install_command()
 }
 /// Direct the desktop session to the compositor and the host PipeWire socket.
 fn default_launch() -> String {
-    format!("export PIPEWIRE_RUNTIME_DIR={PIPEWIRE_GUEST_RUNTIME_DIR} PULSE_SERVER={PULSE_GUEST_SERVER}; XDG_RUNTIME_DIR=/tmp WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=XFCE /usr/local/bin/startxfce4-localdesktop 2>&1")
-        .to_string()
+    default_platform().launch_command(
+        PIPEWIRE_GUEST_RUNTIME_DIR,
+        PULSE_GUEST_SERVER,
+        WAYLAND_SOCKET_NAME,
+    )
 }
 
 impl Default for CommandConfig {

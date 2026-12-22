@@ -14,7 +14,7 @@
 //! `nativeControllerRemoved`) and asks twice a second for the slots to be written again
 //! (`nativeControllersRefresh`), which puts them back into the new rings of a new session.
 
-use crate::core::config::arch_fs_root;
+use crate::core::config::guest_root;
 use jni::objects::JClass;
 use jni::sys::jint;
 use jni::JNIEnv;
@@ -59,7 +59,7 @@ static SLOT_TABLE: Mutex<Slots> = Mutex::new(Slots {
 });
 
 pub fn ring_path(slot: usize) -> PathBuf {
-    PathBuf::from(arch_fs_root()).join(format!("run/localdesktop-pad/fakeinput-rings/ring{slot}"))
+    PathBuf::from(guest_root()).join(format!("run/localdesktop-pad/fakeinput-rings/ring{slot}"))
 }
 
 fn read_u32(file: &File, offset: u64) -> Option<u32> {

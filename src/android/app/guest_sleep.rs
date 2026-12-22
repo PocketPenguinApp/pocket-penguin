@@ -12,7 +12,7 @@
 
 use crate::android::backend::pipewire_standalone_aaudio::audio_activity_file;
 use crate::android::utils::ndk::run_in_jvm;
-use crate::core::config::arch_fs_root;
+use crate::core::config::guest_root;
 use crate::core::sleep::{network_busy, sound_playing, Busy, Policy, CHECK_EVERY};
 use jni::objects::JValue;
 use std::fs;
@@ -94,7 +94,7 @@ fn check(android_app: &AndroidApp) {
     let busy = Busy {
         sound: sound_playing(sound_age()),
         network,
-        updating: Path::new(arch_fs_root()).join("var/lib/pacman/db.lck").exists(),
+        updating: Path::new(guest_root()).join("var/lib/pacman/db.lck").exists(),
     };
     if state.policy.check(now(), busy) {
         let threads = sleep();

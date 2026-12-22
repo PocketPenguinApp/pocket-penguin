@@ -3,6 +3,8 @@ pub mod core {
     pub mod config;
     pub mod guest_tidy;
     pub mod linux_parts;
+    pub mod packages;
+    pub mod platform;
     pub mod restart;
     pub mod sleep;
 }

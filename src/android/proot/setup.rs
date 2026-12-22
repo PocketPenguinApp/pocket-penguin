@@ -1,4 +1,4 @@
-use super::process::ArchProcess;
+use super::process::GuestProcess;
 use crate::{
     android::{
         app::build::PolarBearBackend,
@@ -14,10 +14,12 @@ use crate::{
     },
     core::{
         config::{
-        arch_fs_root, CommandConfig, ARCH_FS_ARCHIVE, DOCS_HOME_URL, PIPEWIRE_GUEST_RUNTIME_DIR,
-        PULSE_GUEST_SERVER,
+            guest_root, CommandConfig, DOCS_HOME_URL, PIPEWIRE_GUEST_RUNTIME_DIR,
+            PULSE_GUEST_SERVER,
         },
         guest_tidy,
+        packages::PackageKind,
+        platform::{self, Requires},
     },
 };
 use pathdiff::diff_paths;
@@ -84,10 +86,13 @@ const PIPEWIRE_LEGACY_LOCK_PACKAGES: &[&str] = &[
 
 fn setup_arch_fs(options: &SetupOptions) -> StageOutput {
     let context = get_application_context();
-    let temp_file = context.data_dir.join("archlinux-fs.tar.xz");
-    let fs_root = Path::new(arch_fs_root());
-    let extracted_dir = context.data_dir.join("archlinux-aarch64");
+    let base = context.platform.base;
+    let temp_file = context.data_dir.join(base.rootfs_archive_file);
+    let fs_root = Path::new(guest_root());
+    let extracted_dir = context.data_dir.join(base.rootfs_top_dir);
     let mpsc_sender = options.mpsc_sender.clone();
+    let rootfs_url = base.rootfs_url;
+    let base_name = base.name;
 
     // Only run if the fs_root is missing or empty
     // TODO: Setup integration test to make sure on clean install, the fs_root is either non existent or empty
@@ -98,13 +103,13 @@ fn setup_arch_fs(options: &SetupOptions) -> StageOutput {
             loop {
                 if !temp_file.exists() {
                     mpsc_sender
-                        .send(SetupMessage::Progress(
-                            "Downloading Arch Linux FS...".to_string(),
-                        ))
+                        .send(SetupMessage::Progress(format!(
+                            "Downloading {base_name}..."
+                        )))
                         .expect("Failed to send log message");
 
-                    let response = reqwest::blocking::get(ARCH_FS_ARCHIVE)
-                        .expect("Failed to download Arch Linux FS");
+                    let response = reqwest::blocking::get(rootfs_url)
+                        .expect("Failed to download the Linux filesystem");
 
                     let total_size = response.content_length().unwrap_or(0);
                     let mut file = File::create(&temp_file)
@@ -190,7 +195,7 @@ fn setup_arch_fs(options: &SetupOptions) -> StageOutput {
 }
 
 fn simulate_linux_sysdata_stage(options: &SetupOptions) -> StageOutput {
-    let fs_root = Path::new(arch_fs_root());
+    let fs_root = Path::new(guest_root());
     let mpsc_sender = options.mpsc_sender.clone();
 
     if !fs_root.join("proc/.version").exists() {
@@ -240,7 +245,7 @@ fn simulate_linux_sysdata_stage(options: &SetupOptions) -> StageOutput {
 }
 
 fn setup_machine_id(_: &SetupOptions) -> StageOutput {
-    let fs_root = Path::new(arch_fs_root());
+    let fs_root = Path::new(guest_root());
     let machine_id = fs_root.join("etc/machine-id");
 
     let existing = fs::read_to_string(&machine_id).unwrap_or_default();
@@ -307,7 +312,7 @@ fn install_dependencies(options: &SetupOptions) -> StageOutput {
     } = context.local_config.command;
 
     let installed = move || {
-        ArchProcess {
+        GuestProcess {
             command: check.clone(),
             user: None,
             log: None,
@@ -324,24 +329,31 @@ fn install_dependencies(options: &SetupOptions) -> StageOutput {
     release_pipewire_package_lock();
 
     let mpsc_sender = mpsc_sender.clone();
+    let packages = get_application_context().platform.base.packages;
     return Some(thread::spawn(move || {
         const MAX_INSTALL_ATTEMPTS: usize = 10;
 
         // Install dependencies until `check` succeeds.
         for attempt in 1..=MAX_INSTALL_ATTEMPTS {
-            let output = ArchProcess {
-                command: "rm -f /var/lib/pacman/db.lck".into(),
-                user: None,
-                log: None,
+            // Android kills the whole app, package manager and all, so a lock file can be left
+            // behind with no holder. pacman's is a plain file and deleting it is the documented
+            // recovery; dpkg's and rpm's are held with flock, where the file's presence means a
+            // live holder and removing it would corrupt a real transaction.
+            if packages.stale_lock_is_removable() {
+                let output = GuestProcess {
+                    command: format!("rm -f /{}", packages.busy_lock()),
+                    user: None,
+                    log: None,
+                }
+                .run();
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
             }
-            .run();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
             let sender = mpsc_sender.clone();
-            ArchProcess {
+            GuestProcess {
                 command: install.clone(),
                 user: None,
                 log: Some(Arc::new(move |it| {
@@ -377,7 +389,7 @@ fn install_dependencies(options: &SetupOptions) -> StageOutput {
 }
 
 fn release_pipewire_package_lock() {
-    let pacman_conf = Path::new(arch_fs_root()).join("etc/pacman.conf");
+    let pacman_conf = Path::new(guest_root()).join("etc/pacman.conf");
     let content = match fs::read_to_string(&pacman_conf) {
         Ok(content) => content,
         Err(error) => {
@@ -421,7 +433,7 @@ Exec = /usr/bin/chmod 644 /etc/passwd /etc/group
 ";
 
 fn setup_account_files(_: &SetupOptions) -> StageOutput {
-    let hooks_dir = Path::new(arch_fs_root()).join("etc/pacman.d/hooks");
+    let hooks_dir = Path::new(guest_root()).join("etc/pacman.d/hooks");
     let hook = hooks_dir.join("zz-localdesktop-account-files.hook");
     if fs::read_to_string(&hook).is_ok_and(|current| current == ACCOUNT_FILES_HOOK) {
         return None;
@@ -434,7 +446,7 @@ fn setup_account_files(_: &SetupOptions) -> StageOutput {
         return None;
     }
     // Fix installs where pacman already ran it.
-    ArchProcess {
+    GuestProcess {
         command: "chmod 644 /etc/passwd /etc/group".into(),
         user: None,
         log: None,
@@ -446,7 +458,7 @@ fn setup_account_files(_: &SetupOptions) -> StageOutput {
 
 fn setup_firefox_config(_: &SetupOptions) -> StageOutput {
     // Create the Firefox root directory if it doesn't exist
-    let firefox_root = format!("{}/usr/lib/firefox", arch_fs_root());
+    let firefox_root = format!("{}/usr/lib/firefox", guest_root());
     let _ = fs::create_dir_all(&firefox_root).expect("Failed to create Firefox root directory");
 
     // Create the defaults/pref directory
@@ -626,7 +638,7 @@ fn remove_pacman_ignore_pkg(content: &str, packages: &[&str]) -> String {
 }
 
 fn setup_fake_bwrap(_: &SetupOptions) -> StageOutput {
-    let fs_root = Path::new(arch_fs_root());
+    let fs_root = Path::new(guest_root());
     let wrapper_path = fs_root.join("usr/local/bin/bwrap");
 
     // bwrap (Bubblewrap) requires Linux user namespaces (CLONE_NEWUSER) which are
@@ -673,7 +685,7 @@ exec "$@"
 }
 
 fn setup_chromium_no_sandbox(_: &SetupOptions) -> StageOutput {
-    let fs_root = Path::new(arch_fs_root());
+    let fs_root = Path::new(guest_root());
 
     // Chromium's sandbox needs CLONE_NEWUSER, which Android SELinux blocks, so every
     // Chromium/Electron app has to be started with --no-sandbox. Electron apps pick that up
@@ -734,7 +746,7 @@ exec /usr/bin/chromium --no-sandbox --disable-gpu-memory-buffer-video-frames "$@
 }
 
 fn setup_onboard_signal_fix(_: &SetupOptions) -> StageOutput {
-    let fs_root = Path::new(arch_fs_root());
+    let fs_root = Path::new(guest_root());
     let wrapper_path = fs_root.join("usr/local/bin/onboard");
 
     // proot intercepts fstat() on socket fds and follows /proc/self/fd/N which points
@@ -798,7 +810,7 @@ fn android_ui_scale(density_dpi: i32) -> i32 {
 const GSCHEMA_OVERRIDE: &str = "90_localdesktop.gschema.override";
 
 fn setup_xfce_wayland(options: &SetupOptions) -> StageOutput {
-    let fs_root = Path::new(arch_fs_root());
+    let fs_root = Path::new(guest_root());
     let username = get_application_context().local_config.user.username;
     let home_dir = chroot_home_dir(fs_root, &username);
     let labwc_dir = home_dir.join(".config/xfce4/labwc");
@@ -1238,7 +1250,7 @@ done
     None
 }
 fn fix_xkb_symlink(options: &SetupOptions) -> StageOutput {
-    let fs_root = Path::new(arch_fs_root());
+    let fs_root = Path::new(guest_root());
     let xkb_path = fs_root.join("usr/share/X11/xkb");
     let mpsc_sender = options.mpsc_sender.clone();
 
@@ -1304,7 +1316,7 @@ const OVERLAY_STAMP: &str = "etc/localdesktop/overlay.sha256";
 /// extraction and downloading inline and returned `None`, which is exactly what the comment on
 /// `StageOutput` warns against.
 fn setup_guest_overlay(options: &SetupOptions) -> StageOutput {
-    let fs_root = PathBuf::from(arch_fs_root());
+    let fs_root = PathBuf::from(guest_root());
     let overlay = match read_asset(&options.android_app, GUEST_OVERLAY_ASSET) {
         Ok(overlay) => overlay,
         Err(error) => {
@@ -1510,7 +1522,7 @@ fn clear_guest_tmp() {
         log::info!("Keeping the guest's /tmp: a proot from an earlier start is still running");
         return;
     }
-    let removed = guest_tidy::empty_dir(&Path::new(arch_fs_root()).join("tmp"));
+    let removed = guest_tidy::empty_dir(&Path::new(guest_root()).join("tmp"));
     if removed > 0 {
         log::info!("Emptied the guest's /tmp ({removed} entries)");
     }
@@ -1523,7 +1535,7 @@ const PROOT_META_STAMP: &str = "etc/localdesktop/proot-meta-removed";
 /// files (once; see `guest_tidy::remove_proot_meta_files`), then any empty entry in pacman's
 /// installed-package database, which they caused (every start; cheap).
 fn tidy_guest_files(options: &SetupOptions) -> StageOutput {
-    let fs_root = Path::new(arch_fs_root());
+    let fs_root = Path::new(guest_root());
     let local_db = fs_root.join("var/lib/pacman/local");
     let stamp = fs_root.join(PROOT_META_STAMP);
     if stamp.exists() {
@@ -1537,7 +1549,7 @@ fn tidy_guest_files(options: &SetupOptions) -> StageOutput {
                 "Tidying up Linux files (only this once)...".to_string(),
             ))
             .unwrap_or(());
-        let fs_root = Path::new(arch_fs_root());
+        let fs_root = Path::new(guest_root());
         let started = std::time::Instant::now();
         let removed = guest_tidy::remove_proot_meta_files(fs_root);
         log::info!(
@@ -1562,13 +1574,43 @@ fn repair_pacman_db(local_db: &Path) {
     }
 }
 
+/// Record which platform is installed, for the next start and for the guest's own scripts.
+///
+/// Last on purpose: every earlier stage has to have got through for the rootfs to be real, and a
+/// marker written before that would make a half-installed platform look finished. It also runs on
+/// a start where nothing else had anything to do, which is how an install made before platforms
+/// existed gets its marker — `for_start` recognises such an install anyway, so the file only
+/// confirms what was already decided.
+fn record_platform(_: &SetupOptions) -> StageOutput {
+    let context = get_application_context();
+    let platform = &context.platform;
+    let marker = platform.marker();
+    let host = context.data_dir.join(platform::MARKER_FILE);
+    let guest = Path::new(guest_root()).join(platform::GUEST_MARKER_FILE);
+    for path in [&host, &guest] {
+        // Only when it changed: this stage runs at every start.
+        if fs::read_to_string(path).is_ok_and(|current| current == marker) {
+            continue;
+        }
+        let written = path
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(path, &marker));
+        match written {
+            Ok(()) => log::info!("Recorded the platform in {}", path.display()),
+            Err(error) => log::warn!("Failed to write {}: {error}", path.display()),
+        }
+    }
+    None
+}
+
 pub fn setup(android_app: AndroidApp) -> PolarBearBackend {
     remove_stale_proot_tmp_dirs();
     clear_guest_tmp();
     let (sender, receiver) = mpsc::channel();
     let progress = Arc::new(Mutex::new(0));
 
-    if ArchProcess::is_supported(&android_app) {
+    if GuestProcess::is_supported(&android_app) {
         sender
             .send(SetupMessage::Progress(
                 "✅ Your device is supported!".to_string(),
@@ -1600,22 +1642,45 @@ pub fn setup(android_app: AndroidApp) -> PolarBearBackend {
         mpsc_sender: sender.clone(),
     };
 
-    let stages: Vec<SetupStage> = vec![
-        Box::new(setup_arch_fs),                // Step 1. Setup Arch FS (extract)
-        Box::new(tidy_guest_files), // Step 1b. Remove PRoot's old meta files (once) and empty pacman entries
-        Box::new(simulate_linux_sysdata_stage), // Step 2. Simulate Linux system data
-        Box::new(install_dependencies),         // Step 3. Install dependencies
-        Box::new(setup_machine_id),             // Step 4. Seed /etc/machine-id for D-Bus clients
-        Box::new(setup_pipewire_package_lock), // Step 5. Remove the old PipeWire package hold, so pacman -Syu works
-        Box::new(setup_account_files), // Step 6. Keep /etc/passwd and /etc/group readable for normal users
-        Box::new(setup_firefox_config), // Step 7. Setup Firefox config
-        Box::new(setup_fake_bwrap), // Step 8. Replace bwrap with a no-sandbox shim (Android has no user namespaces)
-        Box::new(setup_chromium_no_sandbox), // Step 9. Make Chromium/Electron apps launchable without a terminal
-        Box::new(setup_onboard_signal_fix), // Step 10. Wrap Onboard to survive proot fstat/signal.set_wakeup_fd failure
-        Box::new(setup_xfce_wayland), // Step 11. Setup Xfce Wayland launch and HiDPI scaling
-        Box::new(fix_xkb_symlink),    // Step 12. Fix xkb symlink
-        Box::new(setup_guest_overlay), // Step 13. Install shipped guest files and DNS, download the Linux parts (GPU driver and shims; Steam's)
+    // Which stages this platform runs. A stage that touches one package manager's own files says
+    // so here (`Requires`), so it simply isn't in the list on a base that has no such files, and
+    // the progress the user sees counts only what will actually run.
+    //
+    // setup_xfce_wayland is deliberately *not* limited to the Xfce session: the Plasma Mobile
+    // script falls back to Xfce when KWin dies within 30 s, so those files have to exist whichever
+    // session is chosen (see startplasmamobile-localdesktop).
+    let platform = get_application_context().platform;
+    let all: Vec<(&'static str, Requires, SetupStage)> = vec![
+        ("guest filesystem", Requires::AnyGuest, Box::new(setup_arch_fs)), // Step 1. Extract the rootfs
+        ("tidy guest files", Requires::Packages(PackageKind::Pacman), Box::new(tidy_guest_files)), // Step 1b. PRoot meta files and empty pacman entries
+        ("linux system data", Requires::AnyGuest, Box::new(simulate_linux_sysdata_stage)), // Step 2. Simulate Linux system data
+        ("desktop packages", Requires::AnyGuest, Box::new(install_dependencies)), // Step 3. Install dependencies
+        ("machine id", Requires::AnyGuest, Box::new(setup_machine_id)), // Step 4. Seed /etc/machine-id for D-Bus clients
+        ("pipewire package hold", Requires::Packages(PackageKind::Pacman), Box::new(setup_pipewire_package_lock)), // Step 5. Remove the old PipeWire hold, so a full upgrade works
+        ("account files", Requires::Packages(PackageKind::Pacman), Box::new(setup_account_files)), // Step 6. libalpm hook keeping /etc/passwd and /etc/group readable
+        ("firefox config", Requires::AnyGuest, Box::new(setup_firefox_config)), // Step 7. Setup Firefox config
+        ("bwrap shim", Requires::AnyGuest, Box::new(setup_fake_bwrap)), // Step 8. Android has no user namespaces
+        ("chromium sandbox", Requires::AnyGuest, Box::new(setup_chromium_no_sandbox)), // Step 9. Launchable without a terminal
+        ("onboard signal fix", Requires::AnyGuest, Box::new(setup_onboard_signal_fix)), // Step 10. Survive proot fstat/signal.set_wakeup_fd failure
+        ("xfce session", Requires::AnyGuest, Box::new(setup_xfce_wayland)), // Step 11. Xfce Wayland launch and HiDPI scaling, also Plasma Mobile's fallback
+        ("xkb symlink", Requires::AnyGuest, Box::new(fix_xkb_symlink)), // Step 12. Fix xkb symlink
+        ("guest overlay", Requires::AnyGuest, Box::new(setup_guest_overlay)), // Step 13. Shipped guest files, DNS, and the Linux parts
+        ("platform marker", Requires::AnyGuest, Box::new(record_platform)), // Step 14. Record what is installed
     ];
+    let mut names = Vec::new();
+    let mut stages: Vec<SetupStage> = Vec::new();
+    for (name, requires, run) in all {
+        if requires.applies(&platform) {
+            names.push(name);
+            stages.push(run);
+        }
+    }
+    log::info!(
+        "Setup stages for {} with {}: {}",
+        platform.base.name,
+        platform.session.name,
+        names.join(", ")
+    );
 
     let handle_stage_error = |e: Box<dyn std::any::Any + Send>, sender: &Sender<SetupMessage>| {
         let error_msg = if let Some(e) = e.downcast_ref::<String>() {

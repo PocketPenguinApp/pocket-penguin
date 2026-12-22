@@ -20,7 +20,7 @@ import java.io.IOException;
  * whichever app pastes.
  */
 public final class ClipboardProvider extends ContentProvider {
-    private static final String DIR = "arch/tmp/localdesktop-clipboard";
+    private static final String DIR = "tmp/localdesktop-clipboard";
     private static final String DATA_FILE = "out";
     private static final String MIME_FILE = "out.mime";
 
@@ -33,7 +33,7 @@ public final class ClipboardProvider extends ContentProvider {
         if (getContext() == null) {
             return null;
         }
-        return new File(getContext().getFilesDir(), DIR);
+        return GuestFiles.path(getContext(), DIR);
     }
 
     private File dataFile() {

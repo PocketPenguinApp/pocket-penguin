@@ -12,7 +12,7 @@ pub fn write_guest_output_state(width: i32, height: i32, scale: i32, touch_keybo
         return;
     }
 
-    let path = PathBuf::from(config::arch_fs_root()).join("tmp/localdesktop-output");
+    let path = PathBuf::from(config::guest_root()).join("tmp/localdesktop-output");
     let touch_keyboard = u8::from(touch_keyboard);
     let content = format!(
         "LOCALDESKTOP_OUTPUT_MODE={width}x{height}

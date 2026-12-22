@@ -1,7 +1,7 @@
-use super::process::ArchProcess;
+use super::process::GuestProcess;
 use crate::android::accessibility::{event_loop_proxy, AppUserEvent};
 use crate::android::utils::application_context::get_application_context;
-use crate::core::config::{arch_fs_root, Choices, CHOICES_FILE};
+use crate::core::config::{guest_root, Choices, CHOICES_FILE};
 use std::fs;
 use std::path::Path;
 use std::os::unix::fs::MetadataExt;
@@ -38,13 +38,13 @@ pub fn launch() {
         let guard = LaunchRunningGuard;
 
         // Clean up potential leftover files for display :1
-        ArchProcess {
+        GuestProcess {
             command: "rm -f /tmp/.X1-lock".into(),
             user: None,
             log: None,
         }
         .run();
-        ArchProcess {
+        GuestProcess {
             command: "rm -f /tmp/.X11-unix/X1".into(),
             user: None,
             log: None,
@@ -59,7 +59,7 @@ pub fn launch() {
         // The session's output goes to a file in the guest, so a session that fails to start can
         // be diagnosed in any build (release builds don't log at trace level). The subshell keeps
         // any configured command valid, whatever it ends with.
-        let output = ArchProcess {
+        let output = GuestProcess {
             command: format!("(\n{}\n) >{SESSION_LOG} 2>&1", local_config.command.launch),
             user: Some(username),
             log: Some(Arc::new(|it| log::trace!("{}", it))),
@@ -82,7 +82,7 @@ pub fn launch() {
 /// Hand the consent screen's answers to the guest's scripts (`localdesktop-update`,
 /// `localdesktop-steam`, `localdesktop-fex-update`), replacing what an earlier start wrote.
 fn write_choices(choices: &Choices) {
-    let path = Path::new(arch_fs_root()).join(CHOICES_FILE);
+    let path = Path::new(guest_root()).join(CHOICES_FILE);
     let result = path
         .parent()
         .map_or(Ok(()), fs::create_dir_all)
