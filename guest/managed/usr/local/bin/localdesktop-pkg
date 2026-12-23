@@ -1,0 +1,126 @@
+#!/bin/sh
+# The one place in the guest that knows one package manager from another.
+#
+#     localdesktop-pkg backend                  print the backend for this install
+#     localdesktop-pkg install <pkg>...         install, non-interactively
+#     localdesktop-pkg installed <pkg>...       succeed only if every one is installed
+#     localdesktop-pkg upgrade                  bring everything up to date
+#     localdesktop-pkg refresh                  refresh package lists, change nothing installed
+#     localdesktop-pkg busy                     succeed while a transaction is running
+#     localdesktop-pkg trim-cache [keep]        drop cached packages, keeping the newest `keep`
+#
+# The backend comes from /etc/localdesktop/platform, which the app writes at every start as
+# "<base> <session>" (core::platform::GUEST_MARKER_FILE). With no marker this is an install from
+# before platforms existed, which is Arch, so the default is pacman and nothing changes for it.
+#
+# This mirrors `core::packages` in the app, deliberately: the app renders the install and check
+# commands for the setup stage, while this serves the guest's own scripts
+# (localdesktop-update, localdesktop-packages) once Linux is running. Keep the two in step —
+# `scripts/test-core` asserts the app's side.
+#
+# Managed by the Pocket Penguin app: it is rewritten on every app start, so local edits are lost
+# unless /etc/localdesktop/dev-keep-managed exists.
+set -eu
+
+MARKER=/etc/localdesktop/platform
+
+base() {
+    # First word of the marker; "arch" when there is none.
+    set -- $(cat "$MARKER" 2>/dev/null) ""
+    [ -n "${1:-}" ] && printf '%s\n' "$1" || printf 'arch\n'
+}
+
+backend() {
+    case $(base) in
+        arch|manjaro|artix) echo pacman ;;
+        debian|ubuntu|mint|pop) echo apt ;;
+        fedora|rocky) echo dnf ;;
+        alpine|nura) echo apk ;;
+        # An unknown base must not silently behave like Arch and corrupt something: say so.
+        *) echo unknown ;;
+    esac
+}
+
+unsupported() {
+    echo "localdesktop-pkg: $1 is not supported on $(base) (backend $(backend))" >&2
+    exit 2
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift || true
+b=$(backend)
+
+case $cmd in
+backend)
+    echo "$b"
+    ;;
+install)
+    [ $# -gt 0 ] || { echo "localdesktop-pkg install: no packages given" >&2; exit 2; }
+    case $b in
+        # -Syu, never -S: Arch does not support partial upgrades.
+        pacman) exec stdbuf -oL pacman -Syu --needed --noconfirm --noprogressbar "$@" ;;
+        apt)    export DEBIAN_FRONTEND=noninteractive
+                apt-get update && exec stdbuf -oL apt-get install -y --no-install-recommends "$@" ;;
+        dnf)    exec stdbuf -oL dnf install -y --setopt=install_weak_deps=False "$@" ;;
+        apk)    apk update && exec stdbuf -oL apk add --no-interactive "$@" ;;
+        *)      unsupported install ;;
+    esac
+    ;;
+installed)
+    [ $# -gt 0 ] || exit 0
+    for p in "$@"; do
+        case $b in
+            pacman) pacman -Q "$p" >/dev/null 2>&1 || exit 1 ;;
+            apt)    dpkg-query -s "$p" >/dev/null 2>&1 || exit 1 ;;
+            dnf)    rpm -q "$p" >/dev/null 2>&1 || exit 1 ;;
+            apk)    apk info -e "$p" >/dev/null 2>&1 || exit 1 ;;
+            *)      unsupported installed ;;
+        esac
+    done
+    ;;
+upgrade)
+    case $b in
+        pacman) exec pacman -Syu --noconfirm --noprogressbar ;;
+        apt)    export DEBIAN_FRONTEND=noninteractive
+                apt-get update && exec apt-get -y full-upgrade ;;
+        dnf)    exec dnf -y upgrade ;;
+        apk)    apk update && exec apk upgrade --no-interactive --available ;;
+        *)      unsupported upgrade ;;
+    esac
+    ;;
+refresh)
+    case $b in
+        pacman) exec pacman -Sy ;;
+        apt)    exec apt-get update ;;
+        dnf)    exec dnf -q makecache ;;
+        apk)    exec apk update ;;
+        *)      unsupported refresh ;;
+    esac
+    ;;
+busy)
+    # True while a transaction holds the lock. pacman's and apk's are plain files that Android's
+    # kills can leave behind; dpkg's and rpm's are held with flock, so the file existing means a
+    # live holder.
+    case $b in
+        pacman) [ -e /var/lib/pacman/db.lck ] ;;
+        apt)    fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 ;;
+        dnf)    fuser /var/lib/rpm/.rpm.lock >/dev/null 2>&1 ;;
+        apk)    [ -e /lib/apk/db/lock ] ;;
+        *)      unsupported busy ;;
+    esac
+    ;;
+trim-cache)
+    keep=${1:-1}
+    case $b in
+        pacman) exec paccache -rk"$keep" ;;
+        apt)    exec apt-get clean ;;
+        dnf)    exec dnf -y clean packages ;;
+        apk)    exec rm -rf /var/cache/apk/* ;;
+        *)      unsupported trim-cache ;;
+    esac
+    ;;
+*)
+    sed -n '2,8p' "$0" >&2
+    exit 2
+    ;;
+esac

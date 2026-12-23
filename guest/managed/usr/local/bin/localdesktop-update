@@ -461,8 +461,32 @@ def daemon():
     return 0
 
 
+def backend():
+    """Which package manager this install has, from `localdesktop-pkg backend`.
+
+    Everything below this point is pacman: the scratch-database check, the `-Qu` parsing, the
+    progress the bar is driven from, the mirror ordering and the holds. None of that has a dnf or
+    apt equivalent yet, so on another base this script does nothing rather than running commands
+    that are not there. The app knows it too (`Capabilities::guest_updates`) and says so in the
+    settings instead of offering an update that would silently fail.
+    """
+    try:
+        out = subprocess.run(["localdesktop-pkg", "backend"], capture_output=True, text=True,
+                             timeout=30)
+        return out.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else "status"
+    manager = backend()
+    if manager != "pacman" and command in ("check", "apply", "daemon"):
+        save_state(supported=False, backend=manager,
+                   note=f"Guest updates are not implemented for {manager} yet")
+        print(f"localdesktop-update: not implemented for {manager}; doing nothing",
+              file=sys.stderr)
+        return 0
     if command == "check":
         pending = check()
         if pending is None:

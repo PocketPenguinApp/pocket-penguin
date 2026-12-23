@@ -9,6 +9,13 @@
 # move the stock libraries past what the APK carries, and putting ours back would downgrade them.
 DIR=/usr/local/share/localdesktop/packages
 conf=/etc/pacman.conf
+# Our gamescope ships as a pacman package (guest/pkgbuilds), so this stage is Arch's alone. On any
+# other base there is nothing here to install and nothing to hold: say so once and stop, rather
+# than running pacman commands that do not exist (`Capabilities::steam` is false there too).
+if [ "$(localdesktop-pkg backend 2>/dev/null)" != pacman ]; then
+    echo "localdesktop-packages: nothing to do on $(localdesktop-pkg backend 2>/dev/null)"
+    exit 0
+fi
 if ! grep -Eq '^IgnorePkg *=.*(^|[ =])gamescope( |$)' "$conf"; then
     if grep -q '^IgnorePkg *=' "$conf"; then
         sed -i 's/^\(IgnorePkg *=.*\)$/\1 gamescope/' "$conf"

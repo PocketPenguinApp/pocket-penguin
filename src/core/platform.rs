@@ -54,10 +54,16 @@ pub struct Capabilities {
     /// Valve's Steam client and x86 games through FEX. Needs our gamescope package, which exists
     /// as a pacman package only (`guest/pkgbuilds/gamescope`).
     pub steam: bool,
+    /// Keeping the guest up to date from inside the app (`localdesktop-update`: the daily check,
+    /// the notification, the progress bar, the holds). That script is pacman throughout — the
+    /// scratch-database check, the `-Qu` parsing and the output the bar is driven from have no dnf
+    /// or apt equivalent yet — so on another base it does nothing, and the settings must say so
+    /// rather than offer an update that would quietly fail.
+    pub guest_updates: bool,
 }
 
 /// A root filesystem: where it comes from, and how packages are managed inside it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Base {
     /// Short id, used in `files/platform`, in part names and in the settings.
     pub id: &'static str,
@@ -92,7 +98,7 @@ pub struct Base {
 /// How a session's environment is assembled. Two shapes, because the two sessions we ship differ:
 /// the Xfce session is started by the app with the environment on the command line, while the
 /// Plasma Mobile script exports its own (it needs far more than a line's worth).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Launch {
     /// The app exports the shared environment, names the desktop, and runs the command.
     WithEnvironment {
@@ -105,7 +111,7 @@ pub enum Launch {
 }
 
 /// A desktop.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Session {
     pub id: &'static str,
     pub name: &'static str,
@@ -122,7 +128,7 @@ pub struct Session {
 }
 
 /// What one (base, session) pair needs installed.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackageSet {
     pub base: &'static str,
     pub session: &'static str,
@@ -132,6 +138,10 @@ pub struct PackageSet {
     /// expanded to the binaries that actually matter: group packages (`xfce4`) are not reported
     /// as installed by a query, so the group's members are listed instead.
     pub check: &'static [&'static str],
+    /// Names in `install` that are **groups**, not packages, so `check` may name their members
+    /// instead. pacman has these (`xfce4` pulls in xfce4-session, xfce4-panel and the rest);
+    /// Fedora's equivalent would be `@groups`, which these sets do not use.
+    pub groups: &'static [&'static str],
 }
 
 /// What a pair is called where the two have a name of their own.
@@ -148,7 +158,7 @@ pub struct Identity {
 }
 
 /// A resolved platform: what the rest of the app consumes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Platform {
     pub base: &'static Base,
     pub session: &'static Session,
@@ -173,10 +183,35 @@ const ARCH: Base = Base {
     root_dir: "arch",
     libc: Libc::Glibc,
     packages: PackageKind::Pacman,
-    capabilities: Capabilities { steam: true },
+    capabilities: Capabilities { steam: true, guest_updates: true },
 };
 
-static BASES: &[Base] = &[ARCH];
+static BASES: &[Base] = &[ARCH, FEDORA];
+
+/// Fedora, the second base (`docs/platforms.md` §9, Phase 2).
+///
+/// Chosen over Ubuntu on evidence, 2026-12-22: Ubuntu 24.04 ships `firefox` and
+/// `chromium-browser` as **snap shims** (`Pre-Depends: snapd`), and snapd cannot run under PRoot,
+/// so an Ubuntu desktop would have no browser from the archive; Ubuntu also has no `squeekboard`,
+/// the on-screen keyboard the sessions use. Fedora packages both, and its SPIRV-Tools provides the
+/// unversioned sonames the shipped Turnip driver asks for.
+///
+/// The URL and checksum are proot-distro v4.29.0's own pin for aarch64, which points at the
+/// v4.27.0 release asset; the archive unpacks into `fedora-aarch64/`, read from the file itself.
+const FEDORA: Base = Base {
+    id: "fedora",
+    name: "Fedora",
+    rootfs_url: "https://github.com/termux/proot-distro/releases/download/v4.27.0/fedora-aarch64-pd-v4.27.0.tar.xz",
+    rootfs_sha256: "55409069cbe314cb8e42f9509a89eb865b81a2010be88aa1ead27db29dbf03ee",
+    rootfs_archive_file: "fedora-rootfs.tar.xz",
+    rootfs_top_dir: "fedora-aarch64",
+    root_dir: "roots/fedora",
+    libc: Libc::Glibc,
+    packages: PackageKind::Dnf,
+    // Steam needs our gamescope, which exists only as a pacman package (guest/pkgbuilds), and
+    // localdesktop-update is pacman throughout: both are honest "not yet", not "never".
+    capabilities: Capabilities { steam: false, guest_updates: false },
+};
 
 const XFCE: Session = Session {
     id: "xfce",
@@ -229,6 +264,7 @@ static ARCH_XFCE: PackageSet = PackageSet {
         "pipewire-alsa",
         "wl-clipboard",
     ],
+    groups: &["xfce4"],
     // `xfce4` is a group, which a query never reports as installed, so its members stand in.
     check: &[
         "noto-fonts",
@@ -288,10 +324,102 @@ static ARCH_PLASMA_MOBILE: PackageSet = PackageSet {
         "python-gobject",
         "pipewire-pulse",
     ],
+    groups: &[],
     check: &["plasma-mobile", "plasma-nano", "plasma-settings", "breeze", "qt6-wayland"],
 };
 
-static PACKAGE_SETS: &[&PackageSet] = &[&ARCH_XFCE, &ARCH_PLASMA_MOBILE];
+static PACKAGE_SETS: &[&PackageSet] = &[&ARCH_XFCE, &ARCH_PLASMA_MOBILE, &FEDORA_XFCE, &FEDORA_PLASMA_MOBILE];
+
+/// Fedora with Xfce. Every name here was checked against Fedora 41's repositories on 2026-12-22;
+/// none is a guess, because a wrong name fails minutes into a install on a phone.
+///
+/// The Vulkan and SPIRV packages are not decoration: the shipped Turnip driver links 24 sonames,
+/// and `libdisplay-info.so.3` is **not** among what Fedora provides (it has `.so.2`). The guest's
+/// `localdesktop-gpu-env.sh` links a compatible soname into `/opt/turnip-kgsl/lib/compat` and falls
+/// back to software rendering if it cannot, but that is a stopgap for a rename, not for an ABI
+/// change — the durable fix is bundling the driver's dependencies at part build time
+/// (`guest/build-turnip.sh`), which this base makes necessary rather than merely advisable.
+static FEDORA_XFCE: PackageSet = PackageSet {
+    base: "fedora",
+    session: "xfce",
+    install: &[
+        "google-noto-sans-fonts",
+        "google-noto-sans-cjk-fonts",
+        "google-noto-emoji-fonts",
+        "python3-gobject",
+        "xfce4-session",
+        "xfce4-panel",
+        "xfce4-settings",
+        "xfce4-terminal",
+        "thunar",
+        "xfdesktop",
+        "xfconf",
+        "labwc",
+        "wlr-randr",
+        "xorg-x11-server-Xwayland",
+        "xdg-desktop-portal",
+        "xdg-desktop-portal-gtk",
+        "squeekboard",
+        "firefox",
+        "evince",
+        "pipewire",
+        "pipewire-alsa",
+        "pipewire-pulseaudio",
+        "wl-clipboard",
+        "vulkan-loader",
+        "vulkan-tools",
+    ],
+    groups: &[],
+    check: &[
+        "xfce4-session",
+        "xfce4-panel",
+        "xfce4-settings",
+        "xfce4-terminal",
+        "thunar",
+        "xfdesktop",
+        "xfconf",
+        "labwc",
+        "wlr-randr",
+        "xorg-x11-server-Xwayland",
+        "xdg-desktop-portal-gtk",
+        "squeekboard",
+        "firefox",
+        "evince",
+        "pipewire",
+        "wl-clipboard",
+    ],
+};
+
+/// Fedora with Plasma Mobile. Fedora packages the mobile shell (plasma-mobile 6.x), so this is the
+/// same session the Arch install runs, on dnf.
+static FEDORA_PLASMA_MOBILE: PackageSet = PackageSet {
+    base: "fedora",
+    session: "plasma-mobile",
+    install: &[
+        "plasma-mobile",
+        "plasma-nano",
+        "plasma-settings",
+        "plasma-workspace",
+        "kwin",
+        "plasma-breeze",
+        "breeze-gtk",
+        "kde-gtk-config",
+        "qt6-qtwayland",
+        "google-noto-sans-fonts",
+        "google-noto-sans-cjk-fonts",
+        "google-noto-emoji-fonts",
+        "python3-gobject",
+        "pipewire",
+        "pipewire-alsa",
+        "pipewire-pulseaudio",
+        "wl-clipboard",
+        "vulkan-loader",
+        "vulkan-tools",
+        "firefox",
+    ],
+    groups: &[],
+    check: &["plasma-mobile", "plasma-nano", "plasma-settings", "kwin", "qt6-qtwayland"],
+};
 
 /// Pairs with a name of their own. Everything not listed falls back to "<Base> + <Session>".
 /// Each entry's name must be one the project itself uses; see `docs/platforms.md` §3 and §7 for
@@ -300,6 +428,9 @@ static EDITIONS: &[(&str, &str, &str, &str)] = &[
     // (base, session, label, icon)
     ("arch", "xfce", "Arch Linux ARM", "arch"),
     ("arch", "plasma-mobile", "Arch Linux ARM", "arch"),
+    // Fedora's own edition names. There is no official name for Fedora with a mobile shell, so
+    // that pair is left to the "<Base> + <Session>" fallback rather than given an invented one.
+    ("fedora", "xfce", "Fedora Xfce", "fedora"),
 ];
 
 /// The platform a fresh install gets if nothing is chosen: what the app has always installed.
@@ -358,6 +489,17 @@ pub fn resolve(base_id: &str, session_id: &str) -> Option<Platform> {
         session: session(session_id)?,
         packages: package_set(base_id, session_id)?,
     })
+}
+
+impl Launch {
+    /// The program this session is started by, without the environment around it. Used when the
+    /// guest's own config has to be pointed at a different session (`core::switch`).
+    pub fn command(&self) -> &'static str {
+        match self {
+            Launch::WithEnvironment { command, .. } => command,
+            Launch::SelfContained { command } => command,
+        }
+    }
 }
 
 impl Platform {
@@ -421,6 +563,76 @@ pub fn parse_marker(text: &str) -> Option<Platform> {
         return None;
     }
     resolve(base_id, session_id)
+}
+
+/// The registry as JSON, for the consent screen and the settings to render.
+///
+/// The Java side cannot read these tables — they are Rust statics, and the settings run in their
+/// own process — and a second copy of them in Java would drift from this one the first time a
+/// package set changed. So the app writes this file at every start (`files/platforms.json`) and
+/// the UI renders whatever it finds, falling back to Arch alone if it is missing.
+///
+/// Hand-written rather than serialised so this module stays free of everything outside `std` and
+/// `scripts/test-core` can check it without a phone.
+pub fn catalogue_json() -> String {
+    let mut out = String::from("{\n");
+    out.push_str(&format!(
+        "  \"default\": {{ \"base\": \"{DEFAULT_BASE}\", \"session\": \"{DEFAULT_SESSION}\" }},\n"
+    ));
+    out.push_str(&format!(
+        "  \"defaultIdentity\": {{ \"label\": \"{}\", \"icon\": \"{}\" }},\n",
+        escape(DEFAULT_IDENTITY_LABEL),
+        escape(DEFAULT_IDENTITY_ICON)
+    ));
+    out.push_str("  \"bases\": [\n");
+    let bases = bases();
+    for (i, base) in bases.iter().enumerate() {
+        out.push_str("    {\n");
+        out.push_str(&format!("      \"id\": \"{}\",\n", escape(base.id)));
+        out.push_str(&format!("      \"name\": \"{}\",\n", escape(base.name)));
+        out.push_str(&format!("      \"steam\": {},\n", base.capabilities.steam));
+        out.push_str(&format!("      \"updates\": {},\n", base.capabilities.guest_updates));
+        out.push_str(&format!("      \"installed\": \"{}\",\n", escape(base.root_dir)));
+        out.push_str("      \"sessions\": [\n");
+        let sessions = sessions_for(base.id);
+        for (j, session) in sessions.iter().enumerate() {
+            let identity = resolve(base.id, session.id)
+                .map(|platform| platform.identity())
+                .unwrap_or_else(|| Identity {
+                    label: session.name.to_string(),
+                    icon: DEFAULT_IDENTITY_ICON,
+                    official: false,
+                });
+            out.push_str(&format!(
+                "        {{ \"id\": \"{}\", \"name\": \"{}\", \"heavy\": {}, \"label\": \"{}\", \"official\": {}, \"icon\": \"{}\" }}{}\n",
+                escape(session.id),
+                escape(session.name),
+                session.heavy,
+                escape(&identity.label),
+                identity.official,
+                escape(identity.icon),
+                if j + 1 < sessions.len() { "," } else { "" }
+            ));
+        }
+        out.push_str("      ]\n");
+        out.push_str(if i + 1 < bases.len() { "    },\n" } else { "    }\n" });
+    }
+    out.push_str("  ]\n}\n");
+    out
+}
+
+/// The few characters a JSON string may not hold. Every name here is one of this crate's own
+/// statics, so this is a guard against a future entry rather than against hostile input.
+fn escape(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| match c {
+            '"' => vec!['\\', '"'],
+            '\\' => vec!['\\', '\\'],
+            '\n' => vec!['\\', 'n'],
+            '\t' => vec!['\\', 't'],
+            c => vec![c],
+        })
+        .collect()
 }
 
 /// When a setup stage applies. A stage that touches one package manager's own files must say so
@@ -790,5 +1002,141 @@ mod tests {
         assert!(Requires::Session("xfce").applies(&xfce));
         assert!(!Requires::Session("xfce").applies(&mobile));
         assert!(Requires::Session("plasma-mobile").applies(&mobile));
+    }
+
+    // --- Fedora, the second base ---
+
+    #[test]
+    fn fedora_resolves_with_its_own_package_manager_and_root() {
+        let fedora = resolve("fedora", "xfce").expect("fedora + xfce must exist");
+        assert_eq!(fedora.base.packages, PackageKind::Dnf);
+        assert_eq!(fedora.base.root_dir, "roots/fedora");
+        assert!(fedora.install_command().starts_with("stdbuf -oL dnf install -y"));
+        assert!(fedora.check_command().starts_with("rpm -q xfce4-session"));
+        // A stage that repairs pacman's database must not run on it.
+        assert!(!Requires::Packages(PackageKind::Pacman).applies(&fedora));
+        assert!(Requires::Packages(PackageKind::Dnf).applies(&fedora));
+    }
+
+    /// Every base added after Arch pins a checksum. Arch's is the one exception, because the app
+    /// has never checked it and bolting one on is its own change (`Base::rootfs_sha256`).
+    #[test]
+    fn new_bases_pin_a_checksum() {
+        for base in BASES.iter().filter(|base| base.id != "arch") {
+            assert_eq!(base.rootfs_sha256.len(), 64, "{}: no sha256", base.id);
+            assert!(
+                base.rootfs_sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                "{}: malformed sha256",
+                base.id
+            );
+            assert!(base.rootfs_url.starts_with("https://"), "{}", base.id);
+        }
+    }
+
+    /// Two bases must never share a rootfs directory, or switching would unpack one over the other.
+    #[test]
+    fn every_base_has_its_own_directory() {
+        for (i, base) in BASES.iter().enumerate() {
+            assert!(!base.root_dir.is_empty() && !base.root_dir.starts_with('/'), "{}", base.id);
+            assert!(
+                !BASES[..i].iter().any(|other| other.root_dir == base.root_dir),
+                "{} reuses a root directory",
+                base.id
+            );
+            assert!(
+                !BASES[..i].iter().any(|other| other.rootfs_archive_file == base.rootfs_archive_file),
+                "{} reuses a download file name",
+                base.id
+            );
+        }
+    }
+
+    /// A check list may only name packages its own install list brings in — a typo there means the
+    /// install stage runs again on every start, for ever, because the check can never pass.
+    ///
+    /// Sets that install a **group** are exempt and say so (`PackageSet::groups`): a group's
+    /// members have names of their own (`xfce4` brings in `thunar`, `xfdesktop`, `xfconf`), and
+    /// listing that membership here would duplicate, badly, something only the distribution knows.
+    #[test]
+    fn every_check_package_is_installed_by_its_own_set() {
+        for set in PACKAGE_SETS.iter().filter(|set| set.groups.is_empty()) {
+            for name in set.check {
+                assert!(
+                    set.install.contains(name),
+                    "{} + {}: checks {name:?}, which it never installs",
+                    set.base,
+                    set.session
+                );
+            }
+        }
+        // And the exemption is not a way to skip the rule by accident: a set claiming a group must
+        // actually install it.
+        for set in PACKAGE_SETS {
+            for group in set.groups {
+                assert!(
+                    set.install.contains(group),
+                    "{} + {}: claims group {group:?} without installing it",
+                    set.base,
+                    set.session
+                );
+            }
+        }
+    }
+
+    /// Steam is pacman-only until our gamescope exists as something else.
+    #[test]
+    fn the_catalogue_describes_every_base_and_pair() {
+        let json = catalogue_json();
+        // Every base and every offered pair must appear, or the picker cannot show it.
+        for base in BASES {
+            assert!(json.contains(&format!("\"id\": \"{}\"", base.id)), "{} missing", base.id);
+            assert!(json.contains(&format!("\"name\": \"{}\"", base.name)), "{} missing", base.name);
+            for session in sessions_for(base.id) {
+                assert!(json.contains(&format!("\"id\": \"{}\"", session.id)), "{}", session.id);
+            }
+        }
+        // The capabilities the UI greys options out by.
+        assert!(json.contains("\"steam\": true"));
+        assert!(json.contains("\"steam\": false"));
+        assert!(json.contains("\"updates\": false"));
+        // And the default, so a fresh install knows what it would get.
+        assert!(json.contains(&format!("\"base\": \"{DEFAULT_BASE}\"")));
+        assert!(json.contains("\"label\": \"Pocket Penguin\""));
+    }
+
+    /// Crude, but it catches a trailing comma or an unbalanced brace, which would leave the picker
+    /// with nothing to show and no way to say why.
+    #[test]
+    fn the_catalogue_is_shaped_like_json() {
+        let json = catalogue_json();
+        assert_eq!(json.matches('{').count(), json.matches('}').count(), "braces: {json}");
+        assert_eq!(json.matches('[').count(), json.matches(']').count(), "brackets: {json}");
+        assert_eq!(json.matches('"').count() % 2, 0, "unbalanced quote: {json}");
+        assert!(!json.contains(",\n      ]"), "trailing comma in a session list: {json}");
+        assert!(!json.contains(",\n  ]"), "trailing comma in the base list: {json}");
+        assert!(json.trim_end().ends_with('}'));
+    }
+
+    #[test]
+    fn json_strings_are_escaped() {
+        assert_eq!(escape("Fedora"), "Fedora");
+        assert_eq!(escape("a\"b"), "a\\\"b");
+        assert_eq!(escape("a\\b"), "a\\\\b");
+        assert_eq!(escape("a\nb"), "a\\nb");
+    }
+
+    /// Steam and guest updates are both pacman-only for now, and the UI must be able to say so
+    /// rather than accepting the choice and quietly skipping it. `localdesktop-pkg` in the guest
+    /// draws the same line, from the marker the app writes.
+    #[test]
+    fn pacman_only_features_are_claimed_only_by_pacman() {
+        for base in BASES {
+            if base.capabilities.steam {
+                assert_eq!(base.packages, PackageKind::Pacman, "{} claims Steam", base.id);
+            }
+            if base.capabilities.guest_updates {
+                assert_eq!(base.packages, PackageKind::Pacman, "{} claims updates", base.id);
+            }
+        }
     }
 }
