@@ -7,6 +7,7 @@ pub mod core {
     pub mod platform;
     pub mod restart;
     pub mod sleep;
+    pub mod switch;
 }
 
 #[cfg(target_os = "android")]
@@ -35,6 +36,7 @@ pub mod android {
         pub mod process;
         pub mod parts;
         pub mod setup;
+        pub mod switch;
     }
     pub mod utils {
         pub mod application_context;

@@ -50,6 +50,14 @@ android:
           process: ":settings"
           theme: "@android:style/Theme.DeviceDefault.Settings"
           exported: false
+        # The boot menu, shown only when two or more Linux installs exist
+        # (BootChoiceActivity.java). In the settings process, like the consent screen: it writes a
+        # switch request and the desktop's process acts on it at the next start.
+        - name: io.github.localdesktop.BootChoiceActivity
+          label: "Pocket Penguin"
+          process: ":settings"
+          theme: "@android:style/Theme.DeviceDefault.Settings"
+          exported: false
       services:
         - name: io.github.localdesktop.SessionService
           exported: false

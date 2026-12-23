@@ -54,21 +54,35 @@ final class GuestFiles {
 
     /** The chosen base, or Arch when nothing has been chosen or the marker is unreadable. */
     static String base(Context context) {
-        File marker = new File(context.getFilesDir(), MARKER);
-        try (FileInputStream in = new FileInputStream(marker)) {
+        return marker(context, 0, DEFAULT_BASE);
+    }
+
+    /**
+     * The installed desktop's id, or an empty string when the marker predates it. Note the guest's
+     * own {@code localdesktop.toml} outranks this — it is the documented way to switch by hand — so
+     * treat it as "what was installed", not as "what will start".
+     */
+    static String session(Context context) {
+        return marker(context, 1, "");
+    }
+
+    /** One word of the marker, or {@code fallback} when it is missing or too short. */
+    private static String marker(Context context, int index, String fallback) {
+        File file = new File(context.getFilesDir(), MARKER);
+        try (FileInputStream in = new FileInputStream(file)) {
             byte[] bytes = new byte[64];
             int length = in.read(bytes);
             if (length > 0) {
                 String[] words = new String(bytes, 0, length, "UTF-8").trim().split("\\s+");
-                if (words.length > 0 && !words[0].isEmpty()) {
-                    return words[0];
+                if (words.length > index && !words[index].isEmpty()) {
+                    return words[index];
                 }
             }
         } catch (IOException missing) {
             // No marker: an install from before platforms existed, or no install at all.
         } catch (RuntimeException malformed) {
-            Log.w(TAG, "Unreadable platform marker, assuming " + DEFAULT_BASE + ": " + malformed);
+            Log.w(TAG, "Unreadable platform marker, assuming " + fallback + ": " + malformed);
         }
-        return DEFAULT_BASE;
+        return fallback;
     }
 }

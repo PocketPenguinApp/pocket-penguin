@@ -93,6 +93,18 @@ pub struct Choices {
     pub linux_updates: LinuxUpdates,
     /// Valve's Steam client and the x86 programs games need (FEX, Steam's runtimes).
     pub steam: bool,
+    /// The distribution and desktop picked on the consent screen (`core::platform` ids), or empty
+    /// where the screen predates the choice or has not been answered. An **installed** platform
+    /// outranks these: `platform::for_start` never reinstalls behind the user's back.
+    ///
+    /// Not handed to the guest in [`CHOICES_FILE`]: the guest learns its platform from the marker
+    /// the app writes instead (`platform::GUEST_MARKER_FILE`), which says what is installed rather
+    /// than what was once asked for.
+    pub base: String,
+    pub session: String,
+    /// The user ticked "start this one from now on" in the boot menu
+    /// (`BootChoiceActivity`), so a phone with two installs stops asking at every start.
+    pub boot_choice_skip: bool,
 }
 
 /// How the guest keeps Arch Linux up to date (`localdesktop-update daemon`).

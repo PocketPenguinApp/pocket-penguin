@@ -61,6 +61,9 @@ pub fn load(env: &mut JNIEnv, activity: &JObject) -> LocalConfig {
                 &get_string(env, &settings, "linux_updates")?.unwrap_or_default(),
             ),
             steam: get_boolean(env, &settings, "steam", false)?,
+            base: get_string(env, &settings, "platform_base")?.unwrap_or_default(),
+            session: get_string(env, &settings, "platform_session")?.unwrap_or_default(),
+            boot_choice_skip: get_boolean(env, &settings, "boot_choice_skip", false)?,
         };
         Ok(config)
     })();

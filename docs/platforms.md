@@ -264,22 +264,83 @@ update daemon). `localdesktop-install-plasma-mobile` disappears into the generic
   F-Droid recipe must keep building reproducibly — new icon assets are fine, new *downloads* are
   not.
 
-## 6. Multiple installs, disk, and migration
+## 6. Several installs, one active: disk, switching, and migration
 
-Each rootfs is 2–8 GB on the phone. Decisions:
+**Decided (2026-12-23): several rootfs installs may coexist, and the user chooses which one starts.**
+This reverses the 2026-12-22 decision below, on the user's instruction: being able to keep an Arch
+install and a Fedora install side by side is worth the storage, not least for troubleshooting a new
+base without betting a working desktop on it. Deleting is still offered, but it is now one of two
+answers rather than the price of switching.
 
-- **One active install, several allowed.** New roots live in `files/roots/<base>`; an Arch install
-  that already exists stays at `files/arch` (PRoot's absolute paths). `files/platform` names the
-  active one.
-- **Switching** to a platform that isn't installed starts a fresh setup for it, behind the same
-  consent gate and with the free-space figure shown first. Switching back is instant.
-- **Removing** a root is an explicit, confirmed action in the settings, and the only place the app
-  ever deletes a user's Linux.
+> Superseded (2026-12-22): *one rootfs install at a time. Each is 2–8 GB on a phone, so holding two
+> is a lot of storage for a convenience, and every extra root is another thing to keep repaired
+> across guest updates.* The storage cost is real and is now the user's call to make, stated in the
+> dialog with the phone's actual free space (`StatFs`, which can be measured honestly — unlike a
+> rootfs's size, which `du` misreports through PRoot's link2symlink store). The repair concern is
+> answered by the per-root overlay digest: an idle install is brought back up to date by the ordinary
+> setup stages when it is next started.
+
+- **One root per base, at that base's own directory.** Arch's is the bare `arch`; a base added later
+  gets `roots/<id>`. Each base keeps its own directory name so a half-removed install can never be
+  mistaken for a different one, and a registry test asserts no two bases share a directory.
+- **`files/platform` names the active one**, not the set of installed ones. What is installed is read
+  from the filesystem — a base is installed when its root's `usr` directory exists — because a marker
+  can name a root that a failed switch removed, and a preference can be stale
+  (`proot::switch::installed_bases`, mirrored in `BootChoiceActivity`).
+- **Each install keeps its own session.** The desktop chosen inside Fedora is in Fedora's own
+  `localdesktop.toml`, so a trip through Arch and back does not reset it
+  (`proot::switch::session_in_root`). For the same reason `platform::for_start` reads **the active
+  root's** config, not Arch's: reading the wrong one would hand Fedora the desktop someone chose in
+  Arch.
+- **The boot menu** (`BootChoiceActivity`) appears only when two or more installs exist, and the
+  comparison to avoid is GRUB: a bootloader list assumes a keyboard and a countdown, both wrong on a
+  folded phone in one hand. Full-width rows of at least 72dp, name first and detail under it, the
+  last-used install marked, no timeout, and a "start this one from now on" tick that silences it
+  (`boot_choice_skip`). It writes an ordinary `keep` request and restarts the desktop process, so the
+  screen holds no privilege of its own and can delete nothing.
+- **Starting is gated, not raced.** When the menu has a question, setup returns the same waiting page
+  the consent screen uses; otherwise the app would download and launch one install while the user was
+  choosing another. `platform_chosen_now` stops the menu reappearing on the restart that applies the
+  answer — without it the menu raises itself for ever.
+- **Switching to another distribution offers both operations in one dialog**, with "Keep both" as the
+  plain positive button and the deletion in the neutral slot behind **a second dialog** that names
+  only what is destroyed. One tap is not enough for something with no undo.
+- **Deleting**, when that is the answer chosen, is **built (2026-12-23) and untested on a phone**, in
+  three parts, because the destructive step must survive being killed half way:
+    1. `core::switch::decide` turns a request plus what is installed into `Nothing`,
+       `ChangeSession`, `Activate`, `AddBase` or `ReplaceBase`, and refuses anything it does not
+       recognise — an unknown id, a pair with no package set, a request made when nothing is
+       installed. **Only the literal word `replace` deletes**; a missing, truncated or garbled mode
+       word keeps the install. Fourteen tests in `scripts/test-core` cover those refusals, because
+       they are what stands between a corrupt file and a deleted rootfs.
+    2. `android::proot::switch::take_request` consumes the request at startup and **renames** the old
+       root to `.deleting-<leaf>-<nonce>`. That is atomic and instant: from the moment it returns,
+       nothing believes the old install exists, even if the process dies immediately after. A delete
+       in place could leave a half-emptied tree that still looks installed. A failed rename destroys
+       nothing and the existing install keeps running.
+    3. The setup stage `previous install` (step 0) does the `remove_dir_all`, before the new rootfs
+       is fetched — so the work has a name on the progress page instead of a silent hang, and the
+       storage is free when the download needs it. It runs on every start, which is what finishes a
+       delete that was interrupted; only names `switch::doomed_name` produced are ever removed.
+- **The request is a file** (`files/switch-request`), written by rename from the settings process and
+  read by the desktop process. Not a preference: those are cached per process, and deleting a
+  multi-gigabyte rootfs on a stale read is the failure that rule exists to prevent.
+- **Changing only the session** keeps the rootfs: the session is the guest's `launch` command plus
+  that session's package set, so it never implies a reinstall. Implemented as
+  `switch::rewrite_launch`, which edits the active `launch` line in the guest's `localdesktop.toml`
+  and leaves the commented alternative alone — that file outranks every other record of the session,
+  so a marker disagreeing with it would simply be ignored. It refuses to write when there is no
+  active `launch` line, since writing would drop the setting rather than change it.
+- **Free space is quoted; a rootfs's size never is.** `StatFs` on the app's files directory is an
+  honest number and goes in the dialog, because "each install takes a few GB" is only actionable
+  beside how much room is left. A rootfs's own size is not quoted anywhere: `du` from the host side
+  misreports it through PRoot's `link2symlink` store, so that figure would be invented or wrong.
+- **Removing** a root is the only place the app deletes a user's Linux, and it is the same confirmed
+  action as a switch, minus the install that follows.
 - **Existing installs migrate silently:** if `files/arch/usr` exists and `files/platform` doesn't,
-  the platform is `arch` + the session implied by the current `localdesktop.toml` launch command
-  (`startplasmamobile-localdesktop` → `plasma-mobile`, else `xfce`). Nothing moves, nothing
-  re-downloads, and a user who never opens the new screen sees no change. This is the acceptance
-  test for Phase 1.
+  the platform is `arch` plus the session implied by the guest's `localdesktop.toml`
+  (`platform::for_start`). Nothing moves, nothing re-downloads, and a user who never opens the new
+  screen sees no change. **Verified on the device on 2026-12-22.**
 
 ## 7. Name and icon: mechanism and limits
 
@@ -300,16 +361,18 @@ change is which launcher entry is enabled, so:
   follow the identity too; that is `SessionService`'s only change.
 - Default stays **Tux + "Pocket Penguin"**, and the identity switch is opt-in, as the request says.
 
-**Trademark and licensing — this needs your decision before any artwork is drawn.** Distribution
-logos are trademarks and are mostly *not* under a licence that allows redistribution in a
-third-party app (Ubuntu's Circle of Friends, the Fedora logo, the Steam logo, the Arch logo). We
-publish through F-Droid, which ships both the APK and a repository page. The safe shape, and my
-recommendation:
+**Trademark and licensing — decided (2026-12-22): our own marks only.** Distribution logos are
+trademarks and are mostly *not* under a licence that allows redistribution in a third-party app
+(Ubuntu's Circle of Friends, the Fedora logo, the Steam logo, the Arch logo). We publish through
+F-Droid, which ships both the APK and a repository page. So:
 
 - **Names, yes** — as accurate, nominative text ("Kubuntu", "Fedora KDE"), never implying
   endorsement, with "Pocket Penguin" kept in About and in the application label.
-- **Logos, no** — ship our own Tux-family marks (one per identity, by colour/motif), not the
-  distributions' logos.
+- **Logos, no** — the APK ships only our own Tux-family marks, one per identity, distinguished by
+  colour and motif. No distribution's logo is bundled, at any size, in the app or on the repository
+  page.
+- A user who wants their distribution's real logo supplies the image themselves (§7.1), on their own
+  device. We redistribute nothing.
 - **Never** present the gamescope session as "SteamOS", or an Ubuntu + Cinnamon install as "Linux
   Mint": neither claim is true, and both are trademarks of projects we'd be misrepresenting.
 
@@ -382,10 +445,10 @@ Each phase ends with something installable and testable on the phone.
 
 | Phase | Work | Done when |
 |---|---|---|
-| **1. De-Arch the code, change nothing** | `core::platform` + `core::packages` with **only** Arch/Xfce/Plasma Mobile registered; `guest_root()`; stage applicability; commands from the registry; Java paths via one helper; migration of the existing install. | The phone's current install behaves exactly as before (desktop, audio, updates, Steam, clipboard, appearance), and `files/platform` says `arch plasma-mobile`. Unit tests for registry, naming and command rendering pass on the PC. |
-| **2. A second glibc base, end to end** | Ubuntu (`ubuntu-plucky`) with apt: rootfs fetch with a checked sha256, `localdesktop-pkg` apt backend, Xfce and Plasma package sets, update daemon on apt, Turnip portability verified. | A clean install of **Xubuntu** and **Kubuntu** reaches a GPU-composited desktop with sound and the Android keyboard. |
+| **1. De-Arch the code, change nothing** ✅ | `core::platform` + `core::packages` with **only** Arch/Xfce/Plasma Mobile registered; `guest_root()`; stage applicability; commands from the registry; Java paths via one helper; migration of the existing install. | **Done 2026-12-22.** The phone's existing install behaved exactly as before, `files/platform` says `arch plasma-mobile`, no re-download, GPU path intact, 33 unit tests pass. |
+| **2. Ubuntu, end to end** ⬅ next | `ubuntu-plucky` with apt: rootfs fetch with a checked sha256, the apt backend in the guest (`localdesktop-pkg`), Xfce and Plasma package sets, the update daemon on apt, **Turnip portability to Ubuntu's glibc verified first**. Plus the consent-screen pickers, so the choice can actually be made, and the confirmed destructive switch (§6). | A clean install of **Xubuntu** and **Kubuntu** reaches a GPU-composited desktop with sound and the Android keyboard. |
 | **3. Sessions on an installed base** | Plasma Desktop (Tier A) and Cinnamon (Tier B) as first-class sessions; session scripts directory; `localdesktop-appearance` for GTK-only sessions. | Switching session on one base works without reinstalling the base. |
-| **4. Identity** | activity-aliases, per-identity icons, build-path support, the switch warning, notification icon. | Icon and launcher name follow the chosen pair, and switching back to Tux + "Pocket Penguin" works. |
+| **4. Identity** | activity-aliases, per-identity Tux marks, build-path support, the switch warning, notification icon. | Icon and launcher name follow the chosen pair, and switching back to Tux + "Pocket Penguin" works. |
 | **5. Fedora** | dnf backend; Fedora Workstation blocked on the GNOME spike, Fedora KDE not blocked. | A clean **Fedora KDE** install works. |
 | **6. Alpine / Nura, and Steam beyond Arch** | musl rebuild of every Linux part; `Base::capabilities`; gamescope as a `.deb`. | Alpine + Plasma Mobile works; "Include Steam" is correct on every base it offers. |
 | **Spike (parallel, any time)** | Can GNOME Shell run nested under PRoot without logind? | A yes/no with evidence, before GNOME appears in any list. |

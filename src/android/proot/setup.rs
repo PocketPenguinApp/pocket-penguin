@@ -1,4 +1,5 @@
 use super::process::GuestProcess;
+use super::switch;
 use crate::{
     android::{
         app::build::PolarBearBackend,
@@ -242,6 +243,21 @@ fn simulate_linux_sysdata_stage(options: &SetupOptions) -> StageOutput {
         }));
     }
     None
+}
+
+/// Step 0. Finish a switch: delete any rootfs that was set aside for deletion.
+///
+/// Runs before the new rootfs is fetched, so the storage is free when the download needs it, and
+/// runs on every start, which is what finishes a delete that was interrupted — the directory keeps
+/// its doomed name until it is gone. A no-op, and silent, when there is nothing set aside.
+fn remove_previous_install(_: &SetupOptions) -> StageOutput {
+    let files_dir = get_application_context().data_dir.clone();
+    Some(thread::spawn(move || {
+        let freed = switch::remove_doomed(&files_dir);
+        if freed > 0 {
+            log::info!("Freed {} MiB from the previous install", freed / (1024 * 1024));
+        }
+    }))
 }
 
 fn setup_machine_id(_: &SetupOptions) -> StageOutput {
@@ -1637,6 +1653,27 @@ pub fn setup(android_app: AndroidApp) -> PolarBearBackend {
         return PolarBearBackend::WebView(WebviewBackend::build(receiver, progress));
     }
 
+    // With two or more Linux installs on disk, which one starts is the user's to choose
+    // (`BootChoiceActivity`, raised by `run.rs`). Wait on the same page the consent screen uses:
+    // starting one install while the user is picking another would download and launch work that
+    // the choice then throws away.
+    {
+        let context = get_application_context();
+        if switch::boot_choice_pending(
+            &context.data_dir,
+            &context.local_config.choices,
+            context.platform_chosen_now,
+        ) {
+            log::info!("Waiting for the user to choose which Linux to start");
+            sender
+                .send(SetupMessage::Progress(
+                    "Waiting for your choice: which Linux to start".to_string(),
+                ))
+                .unwrap_or(());
+            return PolarBearBackend::WebView(WebviewBackend::build(receiver, progress));
+        }
+    }
+
     let options = SetupOptions {
         android_app: android_app.clone(),
         mpsc_sender: sender.clone(),
@@ -1651,6 +1688,7 @@ pub fn setup(android_app: AndroidApp) -> PolarBearBackend {
     // session is chosen (see startplasmamobile-localdesktop).
     let platform = get_application_context().platform;
     let all: Vec<(&'static str, Requires, SetupStage)> = vec![
+        ("previous install", Requires::AnyGuest, Box::new(remove_previous_install)), // Step 0. Delete a rootfs a switch set aside
         ("guest filesystem", Requires::AnyGuest, Box::new(setup_arch_fs)), // Step 1. Extract the rootfs
         ("tidy guest files", Requires::Packages(PackageKind::Pacman), Box::new(tidy_guest_files)), // Step 1b. PRoot meta files and empty pacman entries
         ("linux system data", Requires::AnyGuest, Box::new(simulate_linux_sysdata_stage)), // Step 2. Simulate Linux system data

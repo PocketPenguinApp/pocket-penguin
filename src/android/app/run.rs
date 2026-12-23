@@ -191,6 +191,20 @@ impl ApplicationHandler<AppUserEvent> for PolarBearApp {
                         crate::android::utils::consent::open,
                         self.frontend.android_app.clone(),
                     );
+                } else {
+                    // Answered, but two installs are on disk and neither has been chosen: the page
+                    // is waiting on the boot menu, so bring that up instead.
+                    let context = get_application_context();
+                    if crate::android::proot::switch::boot_choice_pending(
+                        &context.data_dir,
+                        &context.local_config.choices,
+                        context.platform_chosen_now,
+                    ) {
+                        run_in_jvm(
+                            crate::android::utils::consent::open_boot_choice,
+                            self.frontend.android_app.clone(),
+                        );
+                    }
                 }
             }
             PolarBearBackend::Wayland(ref mut backend) => {

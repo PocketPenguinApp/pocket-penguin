@@ -43,6 +43,7 @@ final class ConsentChoices {
     private final Activity activity;
     private final RadioButton[] updates = new RadioButton[UPDATE_MODES.length];
     private final RadioButton[] appearance = new RadioButton[Appearance.MODES.length];
+    private final PlatformChoice platform;
     private final Switch steam;
     private final Switch notifications;
 
@@ -52,6 +53,10 @@ final class ConsentChoices {
      */
     ConsentChoices(final Activity activity, LinearLayout list, String updateStatus) {
         this.activity = activity;
+
+        // First: what to install. Everything below is about that install, and the Linux-updates
+        // wording depends on which distribution it is.
+        platform = new PlatformChoice(activity, list);
 
         LinearLayout updatesBox = Section.box(activity, list, "Linux updates");
         if (updateStatus != null) {
@@ -127,6 +132,7 @@ final class ConsentChoices {
             }
         }
         editor.putBoolean(STEAM, steam.isChecked());
+        platform.save(editor);
         if (answered) {
             editor.putBoolean(ANSWERED, true);
         }
