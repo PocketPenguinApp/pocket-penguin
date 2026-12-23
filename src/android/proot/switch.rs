@@ -156,6 +156,23 @@ pub fn take_request(files_dir: &Path, active: &Platform) -> Option<Platform> {
     }
 }
 
+/// Whether any rootfs is waiting to be deleted.
+///
+/// Cheap, and asked before the deleting stage claims to have work: a setup stage that returns a
+/// handle when it has nothing to do ends the start at "restart the app" instead of launching the
+/// desktop (`proot::setup`, the `fully_installed` loop), so this must be exact.
+pub fn any_doomed(files_dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(files_dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| switch::is_doomed(name) && entry.path().is_dir())
+    })
+}
+
 /// Delete every rootfs that has been set aside, and report how many bytes went.
 ///
 /// Only names [`switch::doomed_name`] produced are touched, so a bug elsewhere cannot route an

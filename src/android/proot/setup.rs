@@ -249,9 +249,18 @@ fn simulate_linux_sysdata_stage(options: &SetupOptions) -> StageOutput {
 ///
 /// Runs before the new rootfs is fetched, so the storage is free when the download needs it, and
 /// runs on every start, which is what finishes a delete that was interrupted — the directory keeps
-/// its doomed name until it is gone. A no-op, and silent, when there is nothing set aside.
+/// its doomed name until it is gone.
+///
+/// **Returns `None` when there is nothing set aside, which is almost always.** A stage that hands
+/// back a handle is a stage with work: the loop below passes the rest of setup to a worker thread
+/// and ends that start with "restart the app" rather than launching the desktop. Claiming work on
+/// every start therefore stops the desktop ever starting again — it did, on the device, before this
+/// check existed.
 fn remove_previous_install(_: &SetupOptions) -> StageOutput {
     let files_dir = get_application_context().data_dir.clone();
+    if !switch::any_doomed(&files_dir) {
+        return None;
+    }
     Some(thread::spawn(move || {
         let freed = switch::remove_doomed(&files_dir);
         if freed > 0 {
