@@ -38,7 +38,7 @@ for part in base steam; do
     find "$stage" -type d -exec chmod 755 {} +
     find "$stage" -type f -exec chmod 644 {} +
     find "$stage" -type f \( -name '*.so' -o -name '*.so.*' -o -path '*/libexec/*' -o -path '*/bin/*' \) -exec chmod 755 {} +
-    tar -C "$stage" --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 -cf - . |
+    tar -C "$stage" --format=gnu --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 -cf - . |
         xz -9 -T1 -c > "$TMP/$part.tar.xz"
     sha=$(sha256sum "$TMP/$part.tar.xz" | cut -d' ' -f1)
     file=linux-$part-$(printf %.12s "$sha").tar.xz
