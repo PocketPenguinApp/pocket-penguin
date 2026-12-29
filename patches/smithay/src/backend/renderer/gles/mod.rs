@@ -1240,7 +1240,45 @@ impl ImportDmaWl for GlesRenderer {
             }
             return self.import_dmabuf_by_copy(dmabuf, surface, damage);
         }
-        self.import_dmabuf(dmabuf, Some(damage))
+        // Local Desktop: a dumb buffer from kgsl-drm-shim is a memfd, not a dma-buf, and no EGL can
+        // import one. Worse, the Adreno EGL does not *fail* the import — it returns success and
+        // reports GL_INVALID_OPERATION through the debug callback, so an error-based fallback never
+        // runs and the client dies with "Wayland connection broke" (2026-12-28). Recognise them by
+        // name instead: the shim creates them as "localdesktop-dumb", which appears in the fd's
+        // /proc link, and send those straight to the copy path, which maps the fd and uploads it.
+        //
+        // This is a deliberate handshake between the two halves of this app (guest shim, host
+        // compositor), not a guess about buffer contents: only our own shim produces that name.
+        let is_shim_dumb_buffer = dmabuf
+            .handles()
+            .next()
+            .and_then(|fd| {
+                std::fs::read_link(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&fd)))
+                    .ok()
+            })
+            .is_some_and(|target| target.to_string_lossy().contains("localdesktop-dumb"));
+        if is_shim_dumb_buffer {
+            static NOTED: std::sync::Once = std::sync::Once::new();
+            NOTED.call_once(|| {
+                tracing::info!("dumb buffers from the DRM shim: importing them by copy");
+            });
+            return self.import_dmabuf_by_copy(dmabuf, surface, damage);
+        }
+        // Local Desktop: an EGL that imports dmabufs can still refuse an individual buffer, and a
+        // refusal here becomes a protocol error that kills the client. A buffer this driver cannot
+        // import is not a client's fault, so copy it instead.
+        match self.import_dmabuf(dmabuf, Some(damage)) {
+            Ok(texture) => Ok(texture),
+            Err(err) => {
+                static NOTED: std::sync::Once = std::sync::Once::new();
+                NOTED.call_once(|| {
+                    tracing::info!(
+                        "dmabuf import refused by the driver ({err:?}); copying such buffers instead"
+                    );
+                });
+                self.import_dmabuf_by_copy(dmabuf, surface, damage)
+            }
+        }
     }
 }
 
@@ -1461,10 +1499,40 @@ impl GlesRenderer {
         // No DMA_BUF_IOCTL_SYNC around the reads: KGSL maps these buffers uncached, the copies
         // showed no stale data without it, and its cache maintenance over the whole buffer cost
         // 10-17% of the app's CPU per frame.
+        //
+        // Local Desktop: the mapping has to cover offset + the rows actually read, or the pointer
+        // handed to GL below runs past it. A dma-heap buffer from Turnip always did, so nothing
+        // checked — but a dumb buffer from kgsl-drm-shim is described by whatever Mesa derived from
+        // the shim's MAP_DUMB offset, and an out-of-range offset makes the vendor GL driver read
+        // unmapped memory and die inside its own code ("Fatal signal 11 (SIGSEGV) ... fault addr
+        // 0xc ... libGLESv2_adreno.so", 2026-12-28), which is unattributable from the outside.
+        // Refuse such a buffer instead: the caller then gets an import error rather than a crash.
+        let needed = offset + stride * height as usize;
+        if needed > len {
+            static NOTED: std::sync::Once = std::sync::Once::new();
+            NOTED.call_once(|| {
+                tracing::warn!(
+                    "dmabuf copy refused: offset {offset} + {stride}x{height} exceeds the {len}-byte buffer"
+                );
+            });
+            return Err(GlesError::UnsupportedPixelLayout);
+        }
         let raw = fd.as_raw_fd();
         let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, raw, 0) };
         if ptr == libc::MAP_FAILED {
             return Err(GlesError::UnsupportedPixelLayout);
+        }
+        {
+            // Local Desktop: the geometry of the first copied buffer, once, so a mismatch between
+            // what a client describes and what the shim allocated is visible in a log rather than
+            // only as a crash in the GPU driver.
+            static NOTED: std::sync::Once = std::sync::Once::new();
+            NOTED.call_once(|| {
+                tracing::info!(
+                    "dmabuf copy: {width}x{height} {:?}, stride {stride}, offset {offset}, mapping {len} bytes",
+                    format.code
+                );
+            });
         }
         if let Some(probe) = DMABUF_COPY_PROBE.get() {
             let pixels = unsafe { slice::from_raw_parts((ptr as *const u8).add(offset), stride * height as usize) };
@@ -1520,6 +1588,11 @@ impl GlesRenderer {
             }
             Ok(texture.clone())
         })();
+        // Local Desktop: the spec says a client-memory upload is consumed before TexImage2D
+        // returns, but a driver that defers it would read this mapping after it is gone, which is
+        // indistinguishable from the out-of-range offset above — both land as a SIGSEGV inside the
+        // vendor driver. Finish before unmapping so that cannot be the explanation.
+        unsafe { self.gl.Finish() };
         unsafe { libc::munmap(ptr, len) };
         result
     }

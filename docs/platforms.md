@@ -532,3 +532,88 @@ for nothing the consent screen can't do. (c) stays available as a cheap convenie
 The one consequence of a single APK is that the name and icon must change the only way one package
 can change them — the `activity-alias` mechanism in §7, with its cost of the launcher dropping and
 re-adding the entry. That is a UI wording problem, not a blocker.
+
+## 12. The third axis: what the device can run
+
+§1–§11 model two axes, base × session, and treat every phone as equivalent. A second test device
+(2026-12-28) showed that assumption failing three ways in one morning, all with the same shape:
+**state an established install already satisfies, a fresh install has to derive.** The first device
+had satisfied all three years ago, so none of them were visible there.
+
+| What broke | Why only a new phone could show it |
+|---|---|
+| `target not found: index-fm` | An existing install answers the check command, so the install command never runs and a package dropped from the repositories is never queried. |
+| Picked Plasma Mobile, got Xfce | The launch command came from `CommandConfig`'s compiled-in default (Arch + Xfce). A guest config with an explicit `launch` line hides it; a fresh root has no config at all. |
+| Desktop killed in a loop | Android's phantom-process limit is a *device* prerequisite. A phone where it was lifted once never shows it again. |
+
+And one the registry cannot express at all: **Plasma Mobile does not work without a GPU.** On that
+device Turnip refuses the Adreno generation outright (`device (chip_id = …, gpu_id = …) is
+unsupported`), and KWin then starts, accepts clients on its own socket, logs only "The used
+windowing system requires compositing", and presents nothing — forever. Xfce on the same phone, same
+session, same software rendering, draws a full desktop. A plain Qt client run inside KWin stayed
+invisible too, which rules out the shell and puts it in KWin's nested software path.
+
+### 12.1 Sessions declare what they need
+
+A session is not just packages and a launch command; it has requirements:
+
+```rust
+pub struct Needs {
+    pub gpu: GpuNeed,   // Accelerated | Optional
+}
+```
+
+(`Needs`, not `Requires`: that name already belongs to the enum saying which guests a managed file
+applies to. This one is about hardware.)
+
+`GpuNeed::Accelerated` for both Plasma Mobile sets, `Optional` for Xfce. One piece of data then
+drives three things that are currently guesses: the picker does not offer a session this phone
+cannot run, the install path does not commit to one, and the UI can say *why* in a sentence instead
+of leaving a user at a black screen. `builds_on` already names the foundation to land on.
+
+### 12.2 Capability is probed, never inferred
+
+Twice now a healthy-looking check has preceded a dark screen: `libdisplay-info` resolving said
+nothing about the driver working, and the driver loading said nothing about it accepting the GPU.
+So the verdict comes from asking the driver — `vulkaninfo` under the session's own preloads, which
+`localdesktop-gpu-env.sh` now does — and is cached per (device, driver build, guest Mesa version),
+invalidated when any of those change. It belongs in `files/device.json`, published to the UI the way
+`platforms.json` publishes `present`, so the consent screen explains itself before the install rather
+than after it.
+
+### 12.3 The fallback chain needs a presentation signal, not a timer
+
+The chain KWin → labwc → Xfce triggers on **exit**. The failure above never exits, so nothing ever
+falls back: liveness is the wrong signal. The only component that knows the truth is the app's own
+compositor — whether any client has committed a buffer to the output. A one-way latch
+(`first_frame_seen`) is the signal.
+
+A flat timeout on that latch is **wrong**, and would be a worse bug than the one it fixes: a desktop
+can legitimately show nothing for a long stretch on startup, especially a first start with cold
+caches, and killing it then would make a working session look broken. So the watchdog is
+progress-aware and self-calibrating:
+
+- **A generous floor**, longer for the first start of a session than for later ones.
+- **Extend on progress**: new processes appearing, or the session log growing, means it is still
+  coming up. A session that is working is never interrupted, however slow.
+- **Fall back only on silence**: no frame *and* no progress for a stretch. That is the shape of
+  "alive but presenting nothing", which is what we actually saw.
+- **Record time-to-first-frame** per (base, session) in `device.json` and set later thresholds from
+  it. The device teaches the app its own normal, which is the only device-agnostic way to tell slow
+  from stuck.
+
+### 12.4 Adding a desktop stays data, not code
+
+A new session should be one `PackageSet` plus one guest launcher honouring a contract — start the
+compositor, exec the session, log to `/tmp/<session>-session.log`, exit non-zero on failure, respect
+`LOCALDESKTOP_GPU` — with no Rust or Java change. Three things still stand in the way, in the order
+they should be fixed:
+
+1. **Session truth per install.** Non-Arch roots carry no `localdesktop.toml`, so the session lives
+   only in the marker and `rewrite_launch` has nothing to rewrite. One rule: the marker is truth, a
+   config `launch` line is a user override, every root gets both.
+2. **Launch from the registry** (fixed 2026-12-28). Wherever a compiled-in default stands in for a
+   decision, the decision is eventually lost — this is the same class as the package commands.
+3. **Name rot across the matrix.** `scripts/device/check-packages` asks a guest's own repositories
+   for every name in this file; it should cover the full base × session matrix, not just the
+   installed pair.

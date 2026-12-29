@@ -50,8 +50,42 @@ if [ -n "$GPU_PRELOAD" ] && [ -r "$ZINK_SHIM" ]; then
     export MESA_VK_WSI_DEBUG=sw LIBGL_ALWAYS_SOFTWARE=1
     GPU_PRELOAD=" $ZINK_SHIM$GPU_PRELOAD"
 fi
-# KWin composites on the CPU unless kwin-localdesktop-gl takes over below.
-export KWIN_COMPOSE=Q
+# Which compositing backend KWin uses.
+#
+# Not QPainter. KWin 6's *nested* Wayland backend does not support QPainter compositing at all: it
+# answers `KWIN_COMPOSE=Q` with "Configured compositor not supported by Platform. Falling back to
+# defaults", then finds no GPU, says "We are going to quit KWin now as it is broken", and either
+# dies (status 139) or sits there presenting nothing — a black screen with every process alive and
+# no error the user can see (2026-12-28, an Adreno Mesa has no device entry for). Setting Q here was
+# wrong on every phone without a working Turnip; it only ever looked right because the phones that
+# had one took the kwin-localdesktop-gl path below instead.
+#
+# So: leave KWin to choose. With a GPU, kwin-localdesktop-gl sets KWIN_COMPOSE=O2 explicitly. Without
+# one, KWin's OpenGL default can still run on llvmpipe (verified: EGL on the Wayland platform gives
+# "llvmpipe (LLVM 23.1.7)", OpenGL 4.6), which is slow but draws — unlike QPainter, which refuses.
+unset KWIN_COMPOSE
+
+# Plasma Mobile needs a render node whose buffers the app can import.
+#
+# KWin 6 nested in another Wayland compositor composites with OpenGL and nothing else — 6.8 removed
+# the QPainter path outright — and its GL compositor needs a DRM render node even when nested. With
+# no node it says so plainly: "Configured compositor not supported by Platform", "The used windowing
+# system requires compositing", "We are going to quit KWin now as it is broken" (tested 2026-12-28).
+#
+# With a node but no driver that accepts this GPU, what matters is where the buffers come from. A
+# dumb buffer backed by a memfd is allocated and drawn into and then kills the compositor: the vendor
+# EGL crashes inside its own code on import (SIGSEGV in libGLESv2_adreno.so) instead of refusing it.
+# Buffers the app allocates from gralloc are imported natively, so when the app's allocator is
+# listening, Plasma Mobile can run on llvmpipe; see src/android/ahb_allocator.rs and the socket
+# below. Without it there is nothing to allocate from, and Xfce — labwc with pixman into wl_shm —
+# is the desktop that works.
+if [ -z "$GPU_PRELOAD" ] && [ ! -S /tmp/localdesktop-buffers ] \
+    && [ "${LOCALDESKTOP_FORCE_KWIN:-0}" != 1 ]; then
+    echo "== no GPU driver and no buffer allocator: KWin cannot composite, starting Xfce instead"
+    echo "== (set LOCALDESKTOP_FORCE_KWIN=1 to try Plasma Mobile anyway)"
+    exec /usr/local/bin/startxfce4-localdesktop
+fi
+
 # Qt logs to journald otherwise, so errors would vanish.
 export QT_FORCE_STDERR_LOGGING=1
 # Android blocks uevent netlink sockets; without this KWin 6.7 crashes in GpuManager.
@@ -74,12 +108,102 @@ rm -f /tmp/wayland-2 /tmp/wayland-2.lock
 # The app publishes its window mode and the guest scale here (written by the Android side).
 LOCALDESKTOP_OUTPUT_SCALE=3
 [ -r /tmp/localdesktop-output ] && . /tmp/localdesktop-output
-# OpenGL compositing for KWin (see /usr/local/bin/kwin-localdesktop-gl) when the GPU is set up:
-# the app shows the GPU as /dev/dri/renderD0, and Turnip and the shims are installed.
+# Which KWin, and on which renderer.
+#
+# KWin 6.8 removed QPainter compositing from the nested Wayland backend, so there is no CPU path
+# left inside KWin: it answers KWIN_COMPOSE=Q with "Configured compositor not supported by Platform",
+# falls back to defaults, and quits with "We are going to quit KWin now as it is broken". The first
+# device ran 6.7.5, where QPainter worked and no GPU was needed at all, which is why this only
+# appeared on a second phone (2026-12-28) — and why it will appear on the first one too at its next
+# Plasma update.
+#
+# So KWin always composites with OpenGL, and only the renderer differs:
+#   - render node + a driver that drives it → Turnip, through kwin-localdesktop-gl (KWIN_COMPOSE=O2,
+#     KWIN_RENDER_NODES) with the KGSL shims preloaded.
+#   - render node + no driver → llvmpipe, same wrapper. Mesa allocates dumb buffers through
+#     kgsl-drm-shim and they come from the app's allocator, so KWin still presents dmabufs.
+#
+# Not an option, though an earlier comment here claimed it was: withholding the render node so Mesa
+# takes plain swrast and presents through wl_shm. Tested on the phone on 2026-12-28 and disproved —
+# KWin 6's nested Wayland backend needs a DRM render node for its GL compositor even when nested,
+# and 6.8 has no QPainter path to fall back to, so with no node it says "Configured compositor not
+# supported by Platform", "The used windowing system requires compositing", "We are going to quit
+# KWin now as it is broken". wl_shm remains the no-GPU path for labwc/Xfce (WLR_RENDERER=pixman),
+# which the app's compositor also consumes, but it is not available to KWin.
 KWIN_BIN=kwin_wayland
-if [ ! -e /etc/localdesktop/kwin-qpainter ] && [ -c /dev/dri/renderD0 ] && [ -n "$GPU_PRELOAD" ] \
-    && [ -r /usr/local/lib/kgsl-drm-shim.so ]; then
+if [ -c /dev/dri/renderD0 ] && [ -r /usr/local/lib/kgsl-drm-shim.so ]; then
     KWIN_BIN=kwin-localdesktop-gl
+    if [ -z "$GPU_PRELOAD" ]; then
+        # llvmpipe, with the KGSL shims preloaded: they are what turns the app's KGSL device into
+        # something Mesa will allocate from, and their dumb buffers come from the app's allocator.
+        # LD_PRELOAD is exported further up, before this decision, so append to it here.
+        export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+        export LD_PRELOAD="$LD_PRELOAD$LOCALDESKTOP_DRM_PRELOAD"
+        echo "== no GPU driver: KWin on llvmpipe, buffers allocated by the app"
+
+        # Frame completion. llvmpipe writes the frame with CPU worker threads and attaches no fence,
+        # so KWin can commit a buffer that is still being filled and the app shows the finished part
+        # above the unfinished part — the tearing seen while watching video and scrolling. Measured
+        # on 2026-12-29: 15% of full-screen frames arrived already torn, 0% once the rasteriser was
+        # waited for. See /usr/local/src/llvmpipe-finish-shim.c for why the wait sits at the
+        # client's own wl_display_flush and not at glFlush or the commit.
+        #
+        # Only on this branch: a session with a working GPU driver has real fences and must not pay
+        # for this.
+        #
+        # Self-disabling, because a render-path change must never be able to stop the phone from
+        # starting. The marker is written before KWin starts and removed once KWin has been up for a
+        # while and is still using CPU. Finding it already there means the last start with the shim
+        # never got going (it deadlocked the session once, on 2026-12-29, and the app then would not
+        # reopen), so this start runs without the shim and says so.
+        # The marker is cleared by the app once it has actually presented frames from this session
+        # (src/android/backend/wayland/event_handler.rs). That is the only signal a wedged session
+        # cannot fake: the first attempt cleared it from a sleeping shell that sampled KWin's CPU
+        # time, which both failed to fire on a healthy session and would have cleared it for a KWin
+        # that was alive but deadlocked.
+        FINISH_SHIM=/usr/local/lib/llvmpipe-finish-shim.so
+        FINISH_MARK=/etc/localdesktop/finish-shim-starting
+        if [ -r "$FINISH_SHIM" ]; then
+            if [ -e "$FINISH_MARK" ]; then
+                rm -f "$FINISH_MARK"
+                echo "== the last start with the frame-completion shim never came up: running without it"
+            else
+                : > "$FINISH_MARK"
+                export LD_PRELOAD="$LD_PRELOAD $FINISH_SHIM"
+            fi
+        fi
+
+        # Effects that cost almost nothing on a GPU cost everything on a CPU: Plasma Mobile blurs
+        # its panels, drawer and notifications, and blur is a large separable convolution over
+        # those regions every frame, which on llvmpipe at this phone's 1272x2772 can dominate a
+        # frame on its own. Background contrast is the same shape of work.
+        #
+        # Effects stay ON anyway. Disabling blur, contrast, sliding and the overview was tried on
+        # 2026-12-28 and rejected by the user: it buys a marginal, temporary gain, hides the real
+        # behaviour, and does nothing for video or games, which is what this device is for. The
+        # fix for a slow compositor is the GPU (see docs/third-party/malibridge), not a desktop
+        # with its features switched off. Leave them alone so problems stay observable.
+        mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}" 2>/dev/null
+        if command -v kwriteconfig6 >/dev/null 2>&1; then
+            # Smoothness over latency: a CPU renderer misses a 120 Hz deadline on every frame, so
+            # KWin's estimator otherwise chases a target it can never hit and the result reads as
+            # stutter rather than a steady low rate. This changes pacing, not what is drawn.
+            kwriteconfig6 --file kwinrc --group Compositing --key LatencyPolicy High 2>/dev/null
+        fi
+
+        # llvmpipe splits each frame across threads, and the count it picks comes from what the
+        # guest reports — set it explicitly so a miscounted CPU does not leave cores idle while
+        # the compositor is the bottleneck.
+        if command -v nproc >/dev/null 2>&1; then
+            LP_NUM_THREADS=$(nproc 2>/dev/null)
+            [ -n "$LP_NUM_THREADS" ] && export LP_NUM_THREADS
+        fi
+
+        # Plasma's own QtQuick drawing goes through its software rasteriser rather than through
+        # llvmpipe's OpenGL: one less emulation layer for the shell's 2D content, and it avoids
+        # re-uploading every QtQuick texture through a CPU "GPU" each frame.
+        export QT_QUICK_BACKEND=software
+    fi
 fi
 echo "== KWin: $KWIN_BIN"
 KWIN="$KWIN_BIN --socket wayland-2 --fullscreen=true --xwayland --no-lockscreen --inputmethod /usr/local/bin/localdesktop-inputmethod"

@@ -35,6 +35,10 @@ const WINDOW: Duration = Duration::from_secs(2);
 static ENABLED: OnceLock<bool> = OnceLock::new();
 static COMMITS: AtomicU64 = AtomicU64::new(0);
 static PROBED: AtomicU64 = AtomicU64::new(0);
+/// Probed frames whose sampled rows disagreed, i.e. frames already torn when committed.
+static TORN_AT_COMMIT: AtomicU64 = AtomicU64::new(0);
+/// Probed frames that were a single flat colour, the denominator for `TORN_AT_COMMIT`.
+static FLAT_FRAMES: AtomicU64 = AtomicU64::new(0);
 /// Copied client frames still to log the levels of (set after a resize).
 static LEVELS_LEFT: AtomicU64 = AtomicU64::new(0);
 static GREEN: AtomicU64 = AtomicU64::new(0);
@@ -95,13 +99,127 @@ pub fn enabled() -> bool {
     })
 }
 
+/// Samples a committed dma-buf so the frame counters work on the zero-copy path.
+///
+/// [`probe_frame`] is normally reached through [`DMABUF_COPY_PROBE`], which only fires inside the
+/// renderer's **copy** import — the path that already has the pixels mapped. Since the app began
+/// allocating gralloc buffers and importing them through EGL, that path is never taken, so every
+/// pixel-derived counter (`mixed`, `stale`, `green`, `BLACK`) silently read zero no matter what
+/// reached the screen: a frame-stats run on 2026-12-29 reported `frames seen=0` while synctest was
+/// demonstrably drawing 776 frames. Sampling here restores them, and the commit is the right place
+/// because a texture is imported once per buffer but committed once per frame.
+///
+/// The mapping is only taken when frame-stats is on, and the buffers are allocated
+/// `CPU_READ_OFTEN`, so reading them is what gralloc was told to expect. A failure to map is not
+/// reported: there is nothing a user can do about it and it would log once a frame.
+pub fn probe_committed_dmabuf(dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf) {
+    use smithay::backend::allocator::Buffer;
+
+    if !enabled() {
+        return;
+    }
+    let (Some(fd), Some(stride), Some(offset)) = (
+        dmabuf.handles().next(),
+        dmabuf.strides().next(),
+        dmabuf.offsets().next(),
+    ) else {
+        return;
+    };
+    let (width, height) = (dmabuf.width() as i32, dmabuf.height() as i32);
+    // Every distinct buffer geometry, once each. `flat` counts that made no sense against what was
+    // on screen until it turned out the probe never sees the full-screen surface at all, only the
+    // cursor and small panels — so the sizes being sampled are themselves the diagnostic.
+    {
+        use std::sync::Mutex;
+        static SEEN: Mutex<Vec<(i32, i32)>> = Mutex::new(Vec::new());
+        let mut seen = SEEN.lock().unwrap();
+        if !seen.contains(&(width, height)) && seen.len() < 12 {
+            seen.push((width, height));
+            log::info!(
+                "frame-stats: now sampling {width}x{height} {:?} buffers",
+                dmabuf.format().code
+            );
+        }
+    }
+    // One line, once: `probed=0` with frames plainly on screen meant the hook was never reached,
+    // and there was no way to tell a buffer the probe skips from a hook in the wrong place.
+    static NOTED: std::sync::Once = std::sync::Once::new();
+    NOTED.call_once(|| {
+        log::info!(
+            "frame-stats: probing committed dmabufs, first was {width}x{height} {:?} stride {stride} offset {offset}",
+            dmabuf.format().code
+        );
+    });
+    let stride = stride as usize;
+    let length = offset as usize + stride * height.max(0) as usize;
+    if length == 0 {
+        return;
+    }
+
+    // SAFETY: a read-only shared mapping of a dma-buf the guest exported; unmapped before return.
+    let ptr = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            length,
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            std::os::fd::AsRawFd::as_raw_fd(&fd),
+            0,
+        )
+    };
+    if ptr == libc::MAP_FAILED {
+        // Once, with the reason: gralloc buffers do not always allow a direct CPU mapping (Android
+        // expects AHardwareBuffer_lock), and a silent failure here is indistinguishable from a hook
+        // that never runs — which cost a device session to tell apart.
+        static FAILED: std::sync::Once = std::sync::Once::new();
+        FAILED.call_once(|| {
+            log::warn!(
+                "frame-stats: cannot map committed dmabufs ({}), so the pixel counters stay at zero",
+                std::io::Error::last_os_error()
+            );
+        });
+        return;
+    }
+    // SAFETY: `length` bytes were just mapped at `ptr`, and the slice does not outlive the munmap.
+    let pixels = unsafe { std::slice::from_raw_parts(ptr as *const u8, length) };
+    probe_frame(&pixels[offset as usize..], stride, width, height, dmabuf.format().code);
+    // SAFETY: unmapping exactly the mapping made above.
+    unsafe {
+        libc::munmap(ptr, length);
+    }
+}
+
 /// Samples a copied dmabuf frame for unfinished-video green (see the module docs).
 fn probe_frame(pixels: &[u8], stride: usize, width: i32, height: i32, format: Fourcc) {
-    // Byte offsets of red and blue in a little-endian 32-bit pixel; green is byte 1 in both.
-    let (red, blue) = match format {
-        Fourcc::Argb8888 | Fourcc::Xrgb8888 => (2, 0),
-        Fourcc::Abgr8888 | Fourcc::Xbgr8888 => (0, 2),
-        _ => return,
+    /// How to pull 8-bit red, green and blue out of one 32-bit little-endian pixel.
+    enum Layout {
+        /// Byte offsets of red and blue; green is byte 1 in both 8-bit orders.
+        Bytes { red: usize, blue: usize },
+        /// Ten bits each of blue, green and red from the low end up, two of alpha on top. KWin
+        /// composites into these on this phone, so without them the probe only ever saw the
+        /// cursor and every pixel counter read zero while frames were plainly on screen.
+        Rgb30 { red_shift: u32, blue_shift: u32 },
+    }
+    let layout = match format {
+        Fourcc::Argb8888 | Fourcc::Xrgb8888 => Layout::Bytes { red: 2, blue: 0 },
+        Fourcc::Abgr8888 | Fourcc::Xbgr8888 => Layout::Bytes { red: 0, blue: 2 },
+        Fourcc::Abgr2101010 | Fourcc::Xbgr2101010 => Layout::Rgb30 {
+            red_shift: 0,
+            blue_shift: 20,
+        },
+        Fourcc::Argb2101010 | Fourcc::Xrgb2101010 => Layout::Rgb30 {
+            red_shift: 20,
+            blue_shift: 0,
+        },
+        other => {
+            // Once: a format nobody taught the probe about is the difference between "no tearing"
+            // and "no measurement", and those must never look alike again.
+            static UNKNOWN: std::sync::Once = std::sync::Once::new();
+            UNKNOWN.call_once(|| {
+                log::warn!("frame-stats: no pixel layout for {other:?}, so frames go uncounted");
+            });
+            return;
+        }
     };
     let (width, height) = (width.max(0) as usize, height.max(0) as usize);
     if width == 0 || height == 0 {
@@ -115,15 +233,41 @@ fn probe_frame(pixels: &[u8], stride: usize, width: i32, height: i32, format: Fo
     // Samples that are synctest's pure red, green or blue.
     let mut primaries = [0usize; 3];
     let (mut level_sum, mut level_max) = (0u64, 0u8);
+    // Mean colour of each sampled row, for the torn-at-commit test below.
+    let mut row_colors: Vec<[u8; 3]> = Vec::with_capacity(GRID.1);
+    // Whether each row was a single colour along its length, which is what makes a frame eligible
+    // for the tear test at all.
+    let mut row_flat: Vec<bool> = Vec::with_capacity(GRID.1);
     for row in 0..GRID.1 {
         let y = (2 * row + 1) * height / (2 * GRID.1);
+        let mut row_sum = [0u64; 3];
+        let mut row_low = [255u8; 3];
+        let mut row_high = [0u8; 3];
         for column in 0..GRID.0 {
             let x = (2 * column + 1) * width / (2 * GRID.0);
             let Some(pixel) = pixels.get(y * stride + x * 4..y * stride + x * 4 + 4) else {
                 return;
             };
-            let (r, g, b) = (pixel[red], pixel[1], pixel[blue]);
+            let (r, g, b) = match layout {
+                Layout::Bytes { red, blue } => (pixel[red], pixel[1], pixel[blue]),
+                Layout::Rgb30 {
+                    red_shift,
+                    blue_shift,
+                } => {
+                    let value = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+                    // Ten bits down to eight, so every threshold below keeps its meaning.
+                    let channel = |shift: u32| (((value >> shift) & 0x3ff) >> 2) as u8;
+                    (channel(red_shift), channel(10), channel(blue_shift))
+                }
+            };
             let level = r.max(g).max(b);
+            row_sum[0] += r as u64;
+            row_sum[1] += g as u64;
+            row_sum[2] += b as u64;
+            for (channel, value) in [r, g, b].into_iter().enumerate() {
+                row_low[channel] = row_low[channel].min(value);
+                row_high[channel] = row_high[channel].max(value);
+            }
             level_sum += level as u64;
             level_max = level_max.max(level);
             if r < 12 && g < 12 && b < 12 {
@@ -142,8 +286,44 @@ fn probe_frame(pixels: &[u8], stride: usize, width: i32, height: i32, format: Fo
                 _ => {}
             }
         }
+        let samples_in_row = GRID.0 as u64;
+        row_colors.push([
+            (row_sum[0] / samples_in_row) as u8,
+            (row_sum[1] / samples_in_row) as u8,
+            (row_sum[2] / samples_in_row) as u8,
+        ]);
+        row_flat.push(
+            (0..3).all(|channel| row_high[channel].saturating_sub(row_low[channel]) <= 16),
+        );
     }
     PROBED.fetch_add(1, Ordering::Relaxed);
+    // Was this frame already torn when the client handed it over?
+    //
+    // Restricted to frames that should be a single flat colour, because that is the only content
+    // where a tear is distinguishable from the picture: a row is "flat" when every sample along it
+    // agrees, and a frame counts only when all of its rows are flat. Wallpaper and panels vary
+    // along each row, so they are excluded rather than reported as torn — an earlier version of
+    // this test skipped that filter and an idle desktop scored 28 "torn" frames out of 102, which
+    // is the number it would report whether or not anything was wrong.
+    //
+    // Compared per channel, because pure red and pure green share a brightness and a single level
+    // cannot tell them apart.
+    let flat = |color: &[u8; 3], other: &[u8; 3]| {
+        (0..3).all(|channel| color[channel].abs_diff(other[channel]) <= 16)
+    };
+    let all_rows_flat = row_flat.iter().all(|flat| *flat);
+    // Full-screen buffers only. The cursor is 79x79 and trivially uniform, and at idle it is most
+    // of what gets committed — it made `flat` read 26 of 34 on a desktop showing a photographic
+    // wallpaper, and its arrow shape then counted as "torn". A tear test whose denominator is the
+    // mouse pointer measures nothing.
+    let full_screen = (width as i64 * height as i64) > 1_000_000;
+    if full_screen && all_rows_flat && !row_colors.is_empty() {
+        FLAT_FRAMES.fetch_add(1, Ordering::Relaxed);
+        let first = row_colors[0];
+        if !row_colors.iter().all(|color| flat(color, &first)) {
+            TORN_AT_COMMIT.fetch_add(1, Ordering::Relaxed);
+        }
+    }
     let samples = GRID.0 * GRID.1;
     if LEVELS_LEFT.load(Ordering::Relaxed) > 0 {
         LEVELS_LEFT.fetch_sub(1, Ordering::Relaxed);
@@ -334,12 +514,14 @@ pub fn redrawn(render: Duration, swap: Duration) {
     let n = window.redraws.max(1) as f64;
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
     log::info!(
-        "frame-stats: redraws={:.1}/s new-buffers={:.1}/s {} {} probed={} green={} (total {}) sync[frames={} mixed={} stale={}] render avg={:.2}ms max={:.2}ms swap avg={:.2}ms max={:.2}ms",
+        "frame-stats: redraws={:.1}/s new-buffers={:.1}/s {} {} probed={} flat={} torn-at-commit={} green={} (total {}) sync[frames={} mixed={} stale={}] render avg={:.2}ms max={:.2}ms swap avg={:.2}ms max={:.2}ms",
         window.redraws as f64 / secs,
         COMMITS.swap(0, Ordering::Relaxed) as f64 / secs,
         take_gaps(),
         take_callbacks(),
         PROBED.swap(0, Ordering::Relaxed),
+        FLAT_FRAMES.swap(0, Ordering::Relaxed),
+        TORN_AT_COMMIT.swap(0, Ordering::Relaxed),
         GREEN.swap(0, Ordering::Relaxed),
         GREEN_TOTAL.load(Ordering::Relaxed),
         SYNC_FRAMES.swap(0, Ordering::Relaxed),

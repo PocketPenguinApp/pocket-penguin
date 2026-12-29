@@ -257,6 +257,144 @@ Open:
    `color-scheme` preference GTK 4 and portal-aware apps read, while the desktop runs.
 
 ## Backlog (parked: not in the queue, 2026-12-08)
+- **Adaptive frame rate: cap under load, lift when there is headroom** (added 2026-12-29, user).
+  Target 30 fps when the stack cannot do better and 60+ when it can, instead of advertising the
+  panel's rate and missing every deadline. Measured reason it matters: on the test phone with no
+  GPU driver, `frame-stats` showed the guest taking `produce avg=37.9 ms` (~26 fps) while the
+  output advertised 120 Hz, and the present gaps scattered across `<18:1 <25:6 <34:8 <50:35 <100:4`
+  — variance, not a low average, is what reads as stutter.
+  - **Do NOT implement it by reporting a slower `refresh` in `wp_presentation_feedback`. Tried and
+    measured on 2026-12-29: it makes things worse.** KWin treats that value as a throttle, not as
+    advice, so a conservative report makes it draw less often, which makes the next measurement
+    slower, which lowers the report again. Deriving the rate from measured present gaps took
+    synctest from **25.6 fps to 7.9 fps**; clamping the report to at most four panel refreshes
+    still only reached **18.0 fps** and moved the bulk of present gaps from 25-50 ms into 50-100 ms,
+    with `produce` rising from 37.9 ms to 48-54 ms. The estimate must come from somewhere that does
+    not feed back into itself — a user's setting, or `ANativeWindow_setFrameRate` — and the code was
+    reverted (the reasoning is kept in a comment at `report_presented` in event_handler.rs).
+  - The lever already exists and is single-sourced: `refresh_millihz` (src/android/utils/ndk.rs,
+    `Display.getRefreshRate`) feeds the FrameClock period (frame_clock.rs), the commit-release
+    threshold (event_handler.rs) and the mode advertised to the guest (app/run.rs). There is no
+    file or env override today, and **no verdict recorded for lowering it** — the only recorded
+    change went the other way (60 → 120 Hz, a win on a phone with a working GPU).
+  - Treat the commit-release threshold as load-bearing when changing it: vsync-only pacing of a
+    CPU-compositing nested session was measured here at 38 → 25 fps (docs/frame-loop.md), so a cap
+    must not turn into "release only on vsync".
+  - Android's own path for telling the system a target, so the panel's VRR can follow, is
+    `ANativeWindow_setFrameRate` (API 30+) with a compatibility hint — now used, see below.
+  - Prior art worth copying rather than re-deriving (DroidDeck, GPL-3.0, so attribute): they track
+    the panel period with an IIR over measured tick gaps and **snap a frame limit to a whole number
+    of refreshes** when 1/limit is within 1% of one, because a limit that is not a multiple of the
+    panel's real rate produces uneven cadence — on a 59.84 Hz panel limited to 30, frames held for
+    exactly two refreshes went from 5.1–7.5% to 0.9–1.6% with average fps unchanged.
+  - Done when: an A/B with `ld-framebench`'s present-to-present histogram shows a capped session
+    with a tighter spread than the uncapped one at the same workload, and the cap rises again when
+    the load drops.
+  - **Implemented 2026-12-29** behind `files/adaptive-refresh` (default off) in
+    `src/android/backend/wayland/frame_rate.rs`, using `ANativeWindow_setFrameRate`. First results
+    on the test phone (a **90 Hz** panel, with 120 and 60 modes also offered): presented rate under
+    synctest 25.6 → 26.9-29.1/s and present gaps concentrated into one bucket instead of three, with
+    `dumpsys display` confirming `renderFrameRate 30.000`. Two rounding schemes had to be discarded
+    on the phone before it settled — nearest-divisor flapped on the 45/30 boundary, plain `ceil`
+    flapped at the top (an 11.3 ms frame against an 11.1 ms period was answered by halving the rate),
+    so it now rounds up with a 10% grace margin and needs 20% headroom to climb.
+- **The guest renders one pixel wider and one shorter than the window, and cannot do otherwise.**
+  Diagnosed on 2026-12-29. `State::surface_size` (compositor.rs) divides the window by the
+  fractional scale and `.round()`s **each axis independently**; with the test phone's scale of
+  2.4583333 (= 295/120, from ~393 dpi) that gives logical 1128x517, and nested KWin multiplies back
+  by 295/120 to render 2773x1271 into a 2772x1272 window. Width rounds up, height rounds down, which
+  is why the two errors cancel in the total and look like a transpose. winit and the NDK both report
+  2772x1272 and the mode advertised is correct — the skew is created by our own rounding, not by
+  Android, KWin or Mesa (confirmed with `kscreen-doctor -o`: `Modes: 1:2773x1271@90.00*!`).
+  - Cost today: the right-hand column is clipped and the bottom row of the screen is never painted
+    by the guest.
+  - The general problem: **with a scale of 295/120 no integer logical size maps back to the window.**
+    A scale that divides the panel evenly does — 2.4 (288/120) gives exactly 1155x530 for 2772x1272.
+    Either pick such a scale, or floor both axes so the residue is a letterbox of at most a pixel
+    instead of a crop plus an unpainted row.
+- **The output's physical size is reported in pixels, not millimetres.** `PhysicalProperties { size:
+  size.into(), .. }` in app/run.rs claims a 2772 mm x 1272 mm panel — 2.8 metres wide, exactly
+  25.4 dpi. Anything in the guest that sizes from physical DPI is reading nonsense. Found while
+  tracing the off-by-one; not measured, not fixed.
+- **Tearing, measured: ~15% of frames are already torn when the guest commits them.** Measured on
+  the test phone on 2026-12-29 with the flat-frame detector in `frame_stats` (`flat` /
+  `torn-at-commit`, full-screen buffers only): under synctest, 15 of 101 flat frames had rows
+  disagreeing **at commit time**, while the control with no flat-colour client scored `flat=0
+  torn=0` twice over, so the detector does not cry wolf. Screenshots of the same run show the tear
+  boundary made of **rasteriser-tile-shaped steps** at a position that moves frame to frame, with
+  the new colour filling downward over the old.
+  - Conclusion: **the compositor is displaying what it is given.** The guest hands over buffers that
+    llvmpipe has not finished writing. A GPU client's dma-buf carries implicit fences; a
+    CPU-rendered buffer carries none, so nothing between llvmpipe's worker threads and
+    SurfaceFlinger waits for the scene to finish.
+  - **Proven by switching the cause off and on again** (2026-12-29, same session, same synctest
+    load): `LP_NUM_THREADS=0` in `kwin-localdesktop-gl` makes llvmpipe rasterise synchronously on
+    the calling thread, and `torn-at-commit` went to **0 of 70 flat frames**; restoring threads
+    brought it back to **18 of 117 (15.4%)**, against **15 of 101 (15%)** before. A rate that
+    disappears and returns with the worker threads is the worker threads.
+  - This does not rule out the release-timing bug below as an *additional* source: a buffer
+    overwritten after we imported it would not show up in a probe taken at commit.
+  - Where to look next, in the guest rather than the app: whether Mesa's software present path waits
+    on the llvmpipe fence before the shim's page flip, and whether `kgsl-drm-shim` signals flip
+    completion before the pixels are actually there.
+  - **The wl_shm escape hatch does not exist for KWin.** Withholding the render node so Mesa takes
+    plain swrast was tested on 2026-12-28 and disproved: KWin 6's nested Wayland backend needs a DRM
+    render node for its GL compositor even when nested, and 6.8 has no QPainter fallback, so it
+    quits ("We are going to quit KWin now as it is broken"). A stale comment in the launcher claimed
+    otherwise and cost a re-derivation on 12-29; it has been corrected. wl_shm stays the no-GPU path
+    for labwc/Xfce only (`WLR_RENDERER=pixman`).
+  - **Insertion points tried on hardware, 2026-12-29, in order:**
+    `glFlush` — never called, KWin resolves GL through libepoxy's own dlopen handle, so LD_PRELOAD is
+    bypassed. A wrapper libGLESv2 — impossible, same SONAME as the library it would need.
+    `wl_surface_commit` — no symbol, it is `static inline` in the protocol header.
+    `wl_display_flush` — **deadlocks twice**: Mesa's EGL calls it internally so the hook re-entered
+    itself (black screen, app would not reopen), and with a depth guard it deadlocked again the
+    moment a second client started, because KWin flushes while servicing other clients and blocking
+    there inverts its locks. A socket flush is not a frame boundary.
+    `wl_proxy_marshal_flags` filtered to opcode 6 on `wl_surface` — the remaining candidate, and the
+    one DroidDeck used to diagnose the same bug class at under 6 ms a frame. The marshalling code is
+    already written and debugged in guest/tools/kgsl-commit-wait.c, including the `wayland_function`
+    fallback that fixed its kactivitymanagerd crash; the crashes came from preloading it into every
+    GPU client, so this one is scoped to the no-GPU branch and refuses to act outside KWin.
+  - **Prior art, DroidDeck (GPL-3.0, so attribute if copied):** their !3004 (`6dc3d016`) fixes the
+    *fenced* version by holding the entire pending commit — buffer, damage, frame callbacks,
+    presentation feedback — until `poll(dmabuf_fd, POLLIN, 0)` says the producer's writes landed,
+    keeping the previous buffer on screen and pacing the client by its own GPU, with a 1 s limit
+    after which it shows the frame anyway. Their earlier revisions gated each read path separately
+    and that proved unmaintainable. **Their issue #3410 records our exact case as the gap**: a buffer
+    with no fence polls readable immediately, so a consumer-side wait cannot work and the wait must
+    be on the producer. Their #2724 is the same symptom on an Adreno 830 (half-drawn KWin frames,
+    `KWIN_USE_BUFFER_AGE=0` and `ZINK_DEBUG=flushsync` both no help), and their !1846 offers a cheap
+    partial mitigation: draw on the vsync tick rather than when a commit arrives, which buys about a
+    refresh of slack.
+- **The full-screen buffer is 2773x1271 on a 2772x1272 screen** — a pixel wider and a pixel shorter.
+  Noticed while logging probe geometries; unrelated to tearing, cause unknown, nothing measured.
+- **Tearing: the client's buffer is released while the display is still reading it.** Smithay
+  releases a surface's previous buffer when the client commits the next one, which is correct for a
+  compositor that copies. This one imports zero-copy and hands the gralloc memory to SurfaceFlinger,
+  which goes on reading it while it is on screen — so KWin is told the buffer is free and draws the
+  frame after next into memory that is being displayed. This is the best explanation for the tearing
+  that survives the dma-buf cache flush: the flush provably runs (the ioctl is not refused, which is
+  now logged), but it was flushing writes into a buffer the display already owned.
+  - **Do NOT fix it by holding buffers for a fixed number of frames. Tried on 2026-12-29: it hangs
+    the app.** Holding two generations per surface starves KWin's pool, which is only a few buffers
+    deep under software rendering; it blocks in swap, no frames arrive, and Android shows a black
+    screen and then "Pocket Penguin isn't responding". An ANR is the signature of a starved
+    producer, and any scheme that withholds buffers on a timetable rather than on a signal risks it.
+  - The mechanism to use instead is the **release fence SurfaceFlinger returns for every submitted
+    buffer**: release the client's buffer when that fence signals, which is exactly "the display has
+    finished with it" and cannot starve the producer, because the release arrives as soon as it is
+    genuinely safe rather than a fixed number of frames later.
+  - Done when: the tearing is gone with no drop in presented rate, and a session survives half an
+    hour of scrolling without an ANR.
+- **The pixel probe cannot see this pipeline's frames.** `frame_stats::probe_frame` was written for
+  8-bit SDR buffers; KWin composites 10-bit here, so every pixel counter read zero all day while
+  frames were plainly on screen and only the 8-bit cursor was ever counted. `Abgr2101010` and
+  `Argb2101010` were added on 2026-12-29 (`probed` then went from 0 to 70-144 per window), but the
+  `mixed`/`stale`/`green` detectors still report nothing because they look for synctest's exact
+  primaries, which this pipeline's colour handling no longer delivers verbatim. **Tearing therefore
+  has no numeric measurement yet** — fix the detector before trusting any tearing verdict, and treat
+  an unknown format as a loud warning rather than a silent skip (now done).
 - **HDR mode in landscape: the layer is composed on the GPU.** SurfaceFlinger rotates the HDR
   layer itself (ROT_90, CLIENT composition) when the screen isn't upright: costs battery and
   may explain rare one-frame glitches. Fix: pre-rotate the layer's buffers to the screen's

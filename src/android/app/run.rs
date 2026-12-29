@@ -1,9 +1,11 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use super::build::{PolarBearApp, PolarBearBackend};
 use super::{guest_sleep, session_service};
 use crate::android::{
     accessibility::{self, AppUserEvent},
+    ahb_allocator,
     backend::{
         pipewire_standalone_aaudio,
         wayland::{
@@ -118,6 +120,11 @@ fn configure_output(backend: &mut WaylandBackend) {
 }
 
 fn start_session(android_app: AndroidApp) {
+    // Before the guest starts, so a compositor asking for its first buffer finds the socket there.
+    // A guest that allocates through DRM has nowhere else to get graphics memory from on Android;
+    // see `ahb_allocator` for why a memfd is not a substitute.
+    ahb_allocator::reset();
+    ahb_allocator::start(Path::new(&format!("{}/tmp", config::guest_root())));
     launch();
     // Start the standalone-client PipeWire/AAudio backend.
     pipewire_standalone_aaudio::spawn_after_ready(android_app);

@@ -8,11 +8,13 @@ pub mod core {
     pub mod restart;
     pub mod sleep;
     pub mod switch;
+    pub mod tree;
 }
 
 #[cfg(target_os = "android")]
 pub mod android {
     pub mod accessibility;
+    pub mod ahb_allocator;
     pub mod clipboard;
     pub mod external_display;
     pub mod hdr_swapchain;

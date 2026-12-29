@@ -1,0 +1,83 @@
+#!/bin/sh
+# Builds the Android half of the vendor-driver Vulkan bridge: the server that answers the guest's
+# forwarded Vulkan calls on the phone's own driver (external/MaliBridge, pinned submodule).
+#
+#   ANDROID_NDK_HOME=… scripts/build-vkbridge-server [out-dir]     default out-dir: target/vkbridge
+#
+# Two files land in <out-dir>/arm64-v8a, both built by upstream's own script with the NDK's clang:
+#   libvkbridge_server.so  a standalone executable named like a library, because the native library
+#                          directory is the one place Android lets an app exec from
+#   libvkbridge_jni.so     the same server as a JNI library loaded into the app's own process, which
+#                          is the only way it gets the same Vulkan driver the app itself gets
+#
+# Putting them in <out-dir> rather than assets/libs is deliberate for Stage 1. manifest.yaml's
+# `runtime_libs: assets/libs` makes xbuild copy that directory into the generated Gradle project's
+# jniLibs, so anything dropped there ships in the APK — and F-Droid's recipe
+# (fdroid/metadata/io.github.pocketpenguinapp.yml) does not initialise submodules, so its build
+# could not produce these files and the reproducible-build comparison against our signed release
+# would fail on two extra libraries. `make build-docker` therefore builds them and exports them
+# beside the APK; the Dockerfile's VKBRIDGE_IN_APK=1 puts them in jniLibs for a test build.
+#
+# STAGE 2 must, in one change: add `submodules: true` plus this script to the F-Droid recipe's build
+# steps, flip VKBRIDGE_IN_APK on, and add the attribution MaliBridge's licence requires in an about
+# screen (GPL-3 section 7(b): "MaliBridge by ASEbrahim" with a link, see external/MaliBridge/NOTICE).
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+OUT=${1:-$ROOT/target/vkbridge}
+SRC=$ROOT/external/MaliBridge
+: "${ANDROID_NDK_HOME:?ANDROID_NDK_HOME must point to the Android NDK (r27c)}"
+
+# Upstream's script compiles `server/*.c` in whatever order the shell's glob sorts them, and that
+# order changes the bytes of the result — measured, not theorised: the same NDK on this machine and
+# in the build container produced libraries differing in 1.7 million bytes and in the size of .bss,
+# purely from the collation (2026-12-28). Upstream builds its own asset with en_US.UTF-8; this build
+# has to agree between *our* container and F-Droid's build server, neither of which is guaranteed to
+# have that locale generated, so it pins the one locale every system has.
+export LC_ALL=C
+
+[ -f "$SRC/scripts/build-server-android.sh" ] || {
+    echo "build-vkbridge-server: $SRC is empty; run: git submodule update --init external/MaliBridge" >&2
+    exit 1
+}
+
+# The commit the superproject pins, and the tag on it. Both are written out here rather than read
+# from the submodule because the submodule's .git is not always there to ask: a `git submodule add`
+# checkout has one, the copy inside the Docker build context does not (its .git is a file pointing at
+# a path that only exists on the host). Upstream's build script stamps the binary with
+# `git describe` and falls back to "unknown", so without this the libraries built here and the ones
+# built from the same commit on F-Droid's server differ by that string alone — which is exactly the
+# kind of difference the reproducible-build check in docs/releasing.md exists to catch.
+VKB_COMMIT=721b07554100d719b79a8929b1ee2237172e7998
+VKB_TAG=v0.5.9
+
+if git -C "$SRC" rev-parse HEAD >/dev/null 2>&1; then
+    have=$(git -C "$SRC" rev-parse HEAD)
+    [ "$have" = "$VKB_COMMIT" ] || {
+        echo "build-vkbridge-server: external/MaliBridge is at $have, not the pinned $VKB_COMMIT" >&2
+        echo "build-vkbridge-server: update VKB_COMMIT/VKB_TAG here when moving the pin" >&2
+        exit 1
+    }
+fi
+
+# `git describe` answers with the pin whatever state the checkout is in; everything else is the real
+# git, so a future upstream script that uses it for something else still works.
+shim=$(mktemp -d)
+trap 'rm -rf "$shim"' EXIT
+real_git=$(command -v git || true)
+cat > "$shim/git" <<SHIM
+#!/bin/sh
+for a in "\$@"; do [ "\$a" = describe ] && { echo "$VKB_TAG"; exit 0; }; done
+exec ${real_git:-/bin/false} "\$@"
+SHIM
+chmod 755 "$shim/git"
+
+mkdir -p "$OUT"
+PATH="$shim:$PATH" "$SRC/scripts/build-server-android.sh" "$ANDROID_NDK_HOME" "$OUT"
+
+# A server that does not name itself is a server nobody can tell apart from the last one on a phone,
+# and the version string is what the session report quotes.
+for f in libvkbridge_server.so libvkbridge_jni.so; do
+    strings "$OUT/arm64-v8a/$f" | grep -qx "$VKB_TAG" \
+        || { echo "build-vkbridge-server: $f is not stamped $VKB_TAG" >&2; exit 1; }
+    echo "$OUT/arm64-v8a/$f: $(stat -c %s "$OUT/arm64-v8a/$f") bytes, $VKB_TAG"
+done

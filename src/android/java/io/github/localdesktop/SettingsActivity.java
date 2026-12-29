@@ -145,6 +145,15 @@ public final class SettingsActivity extends Activity {
         links.setText(links.getText());
         note(aboutBox, "Built from the Local Desktop project's code, also GPL-3.0, and not endorsed by or affiliated "
                 + "with it: github.com/localdesktop/localdesktop.github.io");
+        // GPL-3 section 7(b), as applied by external/MaliBridge/NOTICE: the attribution has to appear
+        // in the documentation (docs/third-party/malibridge/README.md) and wherever credits are
+        // shown. This line is that second place, and it has to stay here for as long as a build can
+        // ship the bridge — which is why it is written before any build does.
+        TextView bridge = Section.body(this, aboutBox,
+                "GPU bridge for phones whose GPU has no open driver: MaliBridge by ASEbrahim "
+                + "(GPL-3.0-or-later), https://github.com/ASEbrahim/MaliBridge");
+        bridge.setAutoLinkMask(Linkify.WEB_URLS);
+        bridge.setText(bridge.getText());
 
         // Opens at the top, without a field taking focus and bringing up the keyboard.
         list.setFocusableInTouchMode(true);

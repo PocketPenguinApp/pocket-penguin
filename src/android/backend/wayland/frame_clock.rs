@@ -1,6 +1,7 @@
 use crate::android::accessibility::AppUserEvent;
 use libloading::Library;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use winit::event_loop::EventLoopProxy;
@@ -11,10 +12,41 @@ type PostFrameCallback = unsafe extern "C" fn(*mut c_void, FrameCallback, *mut c
 
 static PROXY: OnceLock<EventLoopProxy<AppUserEvent>> = OnceLock::new();
 
-unsafe extern "C" fn on_frame(_frame_time_nanos: i64, _data: *mut c_void) {
+/// The vsync time of the most recent `AChoreographer` tick, in `CLOCK_MONOTONIC` nanoseconds, or 0
+/// before the first tick.
+///
+/// Android hands this to the frame callback and it is the time the display actually latched the
+/// frame — which is what a nested compositor needs, because KWin and gamescope take the presented
+/// time in `wp_presentation_feedback` as their vblank and schedule their next commit from it. The
+/// same mistake was measured in DroidDeck (their issue #634, GPL-3.0): stamping the feedback with
+/// `now()` at the end of the scene left 23-26% of present intervals off-cadence on a 120 Hz phone
+/// and cost about 4% of the frame rate; stamping it with the tick's vsync time instead moved their
+/// present-to-present histogram from a spread across 8/16/24/25/33/42 ms to 16 ms for all but two
+/// frames. It is stored rather than passed because the callback runs on the looper thread and the
+/// value is read on the render path.
+static LAST_VSYNC_NANOS: AtomicI64 = AtomicI64::new(0);
+
+unsafe extern "C" fn on_frame(frame_time_nanos: i64, _data: *mut c_void) {
+    LAST_VSYNC_NANOS.store(frame_time_nanos, Ordering::Relaxed);
     if let Some(proxy) = PROXY.get() {
         let _ = proxy.send_event(AppUserEvent::Vsync);
     }
+}
+
+/// The time the display latched the most recent frame, for stamping presentation feedback.
+///
+/// `None` before the first tick, when `AChoreographer` is unavailable (the timer fallback has no
+/// vsync time to report), or when the stored tick is not within `sanity` of `now` — a stale tick is
+/// worse than no tick, because a client pacing on a timestamp from several frames ago schedules its
+/// next commit into the past.
+pub fn last_vsync(now: Duration, sanity: Duration) -> Option<Duration> {
+    let nanos = LAST_VSYNC_NANOS.load(Ordering::Relaxed);
+    if nanos <= 0 {
+        return None;
+    }
+    let vsync = Duration::from_nanos(nanos as u64);
+    let within = vsync <= now && now - vsync <= sanity;
+    within.then_some(vsync)
 }
 
 struct Choreographer {

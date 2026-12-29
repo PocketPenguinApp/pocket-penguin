@@ -5,6 +5,7 @@ mod hdr_pass;
 mod event_centralizer;
 mod event_handler;
 mod frame_clock;
+mod frame_rate;
 mod frame_stats;
 mod gamepad;
 mod input;

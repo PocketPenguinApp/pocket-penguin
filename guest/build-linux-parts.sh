@@ -10,6 +10,7 @@
 #
 # Each part is the tree under guest/parts/<name> (gitignored), filled by the build scripts:
 #   build-shims.sh, build-android-keyboard.sh, build-turnip.sh   -> parts/base
+#   build-vkbridge.sh (the vendor-driver Vulkan bridge's guest ICD; needs no phone) -> parts/base
 #   build-fakeinput.sh, pkgbuilds/build.sh gamescope (copy the package to
 #     parts/steam/usr/local/share/localdesktop/packages)          -> parts/steam
 # The archives are reproducible (fixed owner, order, times and modes; single-threaded xz), so the

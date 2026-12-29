@@ -52,15 +52,33 @@ impl ApplicationContext {
         // an interrupted switch cannot leave a half-deleted install looking installed) and returns
         // what to start with instead. The deleting itself is a setup stage, where it has a name on
         // the progress page and runs before the new rootfs needs the space.
-        let switched = crate::android::proot::switch::take_request(&data_dir, &installed);
-        let platform_chosen_now = switched.is_some();
-        let platform = switched.unwrap_or(installed);
+        let taken = crate::android::proot::switch::take_request(&data_dir, &installed);
+        // "A choice was made", not "the choice changed something": picking the install that is
+        // already running is a valid answer, and treating it as no answer loops the boot menu.
+        let platform_chosen_now = taken.answered;
+        let platform = taken.platform.unwrap_or(installed);
         init_guest_root(&data_dir, platform.base.root_dir);
         // What the consent screen and the settings render their pickers from. Written at every
         // start, before anything is installed, so the UI always matches this app version's
         // registry rather than a copy of it kept in Java (`platform::catalogue_json`).
         let catalogue = data_dir.join("platforms.json");
-        if let Err(error) = fs::write(&catalogue, platform::catalogue_json()) {
+        // What each install is actually running, read from its own guest config — so the picker
+        // can offer Fedora's desktop while Arch is the one running, which is the whole point of
+        // holding two installs.
+        let installed_pairs: Vec<(&'static str, &'static str)> =
+            crate::android::proot::switch::installed_bases(&data_dir)
+                .into_iter()
+                .filter_map(|base_id| {
+                    // `installed_bases` answers with ids; `session_in_root` needs the registry
+                    // entry, and a base that is installed is always in the registry.
+                    let base = platform::base(base_id)?;
+                    let session = crate::android::proot::switch::session_in_root(&data_dir, base)
+                        .map(|session| session.id)
+                        .unwrap_or("");
+                    Some((base.id, session))
+                })
+                .collect();
+        if let Err(error) = fs::write(&catalogue, platform::catalogue_json(&installed_pairs)) {
             log::warn!("Failed to write {}: {error}", catalogue.display());
         }
         log::info!(

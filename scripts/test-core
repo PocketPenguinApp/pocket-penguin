@@ -12,7 +12,7 @@
 set -eu
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-MODULES=${*:-"packages platform switch"}
+MODULES=${*:-"packages platform switch tree"}
 IMAGE=${RUST_IMAGE:-rust:1-slim}
 
 wrapper=$(mktemp -d)

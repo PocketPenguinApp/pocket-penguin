@@ -23,6 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::core::config::CONFIG_FILE;
 use crate::core::platform::{self, Platform};
 use crate::core::switch::{self, Decision};
+use crate::core::tree;
 
 /// Which bases have a rootfs on disk, read from the filesystem itself.
 ///
@@ -63,13 +64,29 @@ pub fn boot_choice_pending(
     !chosen_now && !choices.boot_choice_skip && installed_bases(files_dir).len() >= 2
 }
 
+/// What a start learned from the switch request: whether one was there, and what it asked for.
+///
+/// These are two different facts and conflating them loops the boot menu. Choosing the install
+/// that is already running is a perfectly good answer that changes nothing, so `platform` is
+/// `None` while `answered` is true — and the menu must stay down on the strength of `answered`.
+pub struct Taken {
+    /// A request file was present and has been consumed, whatever it turned out to ask for.
+    pub answered: bool,
+    /// The platform to start instead of `active`, or `None` to keep `active`.
+    pub platform: Option<Platform>,
+}
+
 /// Act on a pending switch request, if there is one, and return the platform to start with.
 ///
 /// `active` is what [`platform::for_start`] resolved, i.e. what would run if no request existed.
-/// Returns `None` when nothing changes, so the caller keeps `active`.
-pub fn take_request(files_dir: &Path, active: &Platform) -> Option<Platform> {
+pub fn take_request(files_dir: &Path, active: &Platform) -> Taken {
     let path = files_dir.join(switch::REQUEST_FILE);
-    let request = fs::read_to_string(&path).ok()?;
+    let Ok(request) = fs::read_to_string(&path) else {
+        return Taken {
+            answered: false,
+            platform: None,
+        };
+    };
     let installed = installed_bases(files_dir);
 
     let decision = switch::decide(Some(&request), active, &installed);
@@ -79,7 +96,10 @@ pub fn take_request(files_dir: &Path, active: &Platform) -> Option<Platform> {
         log::warn!("Could not remove {}: {error}", path.display());
     }
 
-    match decision {
+    // Answered either way. The boot menu must not ask again this start even when the choice was
+    // the install already running: keying that on "something changed" put the menu in a loop,
+    // because choosing the active install is a valid answer that changes nothing.
+    let platform = match decision {
         Decision::Nothing => {
             log::info!("Switch request {:?} needs no change", request.trim());
             None
@@ -94,7 +114,10 @@ pub fn take_request(files_dir: &Path, active: &Platform) -> Option<Platform> {
                     Ok(()) => log::info!("Switched the session to {} in {config_path}", to.name),
                     Err(error) => {
                         log::error!("Could not write {config_path}: {error}");
-                        return None;
+                        return Taken {
+                            answered: true,
+                            platform: None,
+                        };
                     }
                 },
                 // Already this session, or no `launch` line to replace: writing the file would
@@ -141,7 +164,10 @@ pub fn take_request(files_dir: &Path, active: &Platform) -> Option<Platform> {
             if let Err(error) = fs::rename(&from, &doomed) {
                 // Nothing has been destroyed: keep running the install that is there.
                 log::error!("Could not set aside {}: {error}", from.display());
-                return None;
+                return Taken {
+                    answered: true,
+                    platform: None,
+                };
             }
             // The marker describes a rootfs that is no longer in service. Remove it before
             // anything can read it again; the new install writes its own at the end of setup.
@@ -153,6 +179,11 @@ pub fn take_request(files_dir: &Path, active: &Platform) -> Option<Platform> {
             }
             Some(to)
         }
+    };
+
+    Taken {
+        answered: true,
+        platform,
     }
 }
 
@@ -194,7 +225,11 @@ pub fn remove_doomed(files_dir: &Path) -> u64 {
         }
         let size = size_of_tree(&path);
         log::info!("Deleting the previous install at {} ({size} bytes)", path.display());
-        match fs::remove_dir_all(&path) {
+        // `remove_tree`, not `remove_dir_all`: a rootfs contains directories the distribution
+        // ships read-only (Fedora has sixteen), and their entries cannot be unlinked until the
+        // directory itself is made writable. With the standard call a rootfs the user asked to
+        // delete would stay on the phone, renamed but present.
+        match tree::remove_tree(&path) {
             // Interrupted or partly refused: the next start's stage finishes the job, because the
             // directory is still named as doomed.
             Err(error) => log::warn!("Could not finish deleting {}: {error}", path.display()),

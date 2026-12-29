@@ -14,6 +14,23 @@
 LOCALDESKTOP_GPU_PRELOAD=
 LOCALDESKTOP_TURNIP_ICD=/opt/turnip-kgsl/share/vulkan/icd.d/freedreno_icd.aarch64.json
 
+# STAGE 2 SEAM (nothing below reads this yet). On a GPU no Mesa release knows — this phone's Adreno
+# 850, SM8975, chip_id 44051431, gpu_id 6870, which Turnip 26.2.3 refuses with
+# VK_ERROR_INCOMPATIBLE_DRIVER and which exists upstream only as unmerged Qualcomm MR 45384 — the
+# only driver that works is the phone's own, reached through the bridge ICD at
+# /usr/local/share/vkbridge/droidbridge_icd.json (guest/build-vkbridge.sh,
+# docs/third-party/malibridge/README.md). It is a drop-in replacement for the ICD above, so the
+# change is to VK_ICD_FILENAMES, not to anything else here.
+#
+# Three things that choice has to carry, none of which Turnip needed:
+#   - the app's server socket must exist before the probe runs, or vulkaninfo reports no device and
+#     the session falls back for a reason that was only "too early";
+#   - the bridge is then the session's ONLY Vulkan provider, so a vendor shader compiler aborting
+#     (SIGABRT) takes the desktop with it mid-session — later than any probe here can see;
+#   - so the software path below (WLR_RENDERER_ALLOW_SOFTWARE/pixman, and /etc/localdesktop/gpu-unusable
+#     for the app) must stay reachable after a bridge session has already started and died, not only
+#     when the bridge never came up.
+
 # Turnip is a prebuilt binary in a part, so a guest update that bumps a library's soname orphans it:
 # the Vulkan loader skips the ICD with nothing but a debug message, Zink then has no driver, and KWin
 # dies taking the whole desktop to a black screen (2026-12-20, libdisplay-info .so.3 -> .so.4; the
@@ -21,13 +38,21 @@ LOCALDESKTOP_TURNIP_ICD=/opt/turnip-kgsl/share/vulkan/icd.d/freedreno_icd.aarch6
 # never in /usr/lib, so pacman owns none of them and a reinstall cannot trip over them. The next
 # bump repairs itself at the next start; a *real* ABI break still needs the part rebuilt, which is
 # why the failure is reported rather than hidden.
+#
+# Parts built since 2026-12-23 carry their own libdisplay-info in lib/bundled and have an rpath
+# pointing at it, so that soname no longer depends on the distribution at all. The directory is
+# still named here for parts built before that, and for any dependency bundled later.
 LOCALDESKTOP_GPU_COMPAT=/opt/turnip-kgsl/lib/compat
+LOCALDESKTOP_GPU_BUNDLED=/opt/turnip-kgsl/lib/bundled
+LOCALDESKTOP_GPU_LIBS="$LOCALDESKTOP_GPU_BUNDLED:$LOCALDESKTOP_GPU_COMPAT"
 if [ -r "$LOCALDESKTOP_TURNIP_ICD" ] && command -v ldd >/dev/null 2>&1; then
-    for missing in $(LD_LIBRARY_PATH="$LOCALDESKTOP_GPU_COMPAT" ldd /opt/turnip-kgsl/lib/libvulkan_freedreno.so 2>/dev/null \
+    for missing in $(LD_LIBRARY_PATH="$LOCALDESKTOP_GPU_LIBS" ldd /opt/turnip-kgsl/lib/libvulkan_freedreno.so 2>/dev/null \
         | sed -n 's/^[[:space:]]*\([^[:space:]]*\.so[.0-9]*\) => not found$/\1/p'); do
         # Same library, newer soname: lib<name>.so.N for the lib<name>.so.M the part was built on.
+        # Both library directories are searched: Arch keeps everything in /usr/lib, Fedora's 64-bit
+        # libraries are in /usr/lib64, and looking in only one of them finds nothing on the other.
         stem=${missing%%.so.*}
-        for candidate in /usr/lib/"$stem".so.*; do
+        for candidate in /usr/lib/"$stem".so.* /usr/lib64/"$stem".so.*; do
             case $candidate in *'*'*) continue;; esac
             [ -e "$candidate" ] || continue
             mkdir -p "$LOCALDESKTOP_GPU_COMPAT" 2>/dev/null || break
@@ -36,20 +61,64 @@ if [ -r "$LOCALDESKTOP_TURNIP_ICD" ] && command -v ldd >/dev/null 2>&1; then
             break
         done
     done
-    [ -d "$LOCALDESKTOP_GPU_COMPAT" ] && export LD_LIBRARY_PATH="$LOCALDESKTOP_GPU_COMPAT${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    if LD_LIBRARY_PATH="$LOCALDESKTOP_GPU_COMPAT${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-        ldd /opt/turnip-kgsl/lib/libvulkan_freedreno.so 2>/dev/null | grep -q 'not found'; then
+    export LD_LIBRARY_PATH="$LOCALDESKTOP_GPU_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    if ldd /opt/turnip-kgsl/lib/libvulkan_freedreno.so 2>/dev/null | grep -q 'not found'; then
         echo "localdesktop-gpu: the GPU driver cannot load its libraries; falling back to software rendering" >&2
         LOCALDESKTOP_GPU=0
     fi
 fi
 
+# The KGSL-as-DRM shims, which are needed whether or not Turnip works.
+#
+# Two different things used to be conflated here. Turnip needs these shims, so they were only
+# preloaded when the GPU was usable — but the shims are also what makes /dev/dri/renderD0 behave like
+# a render node at all, including the dumb buffers that Mesa's software driver allocates
+# (kgsl-drm-shim backs those with a memfd). Without them a phone with no usable GPU driver has no
+# allocator, and every compositor that allocates through DRM rather than wl_shm — KWin 6.8 and
+# mutter — has nothing to render into, which is a black screen with every process alive
+# (2026-12-28). So the shims are decided by "is there a render node", and Turnip separately by
+# "does the driver accept this GPU".
+LOCALDESKTOP_DRM_PRELOAD=
+if [ -c /dev/dri/renderD0 ] && [ -r /usr/local/lib/kgsl-drm-shim.so ]; then
+    for shim in kgsl-drm-shim kgsl-syncobj; do
+        [ -r "/usr/local/lib/$shim.so" ] && LOCALDESKTOP_DRM_PRELOAD="$LOCALDESKTOP_DRM_PRELOAD /usr/local/lib/$shim.so"
+    done
+fi
+export LOCALDESKTOP_DRM_PRELOAD
+
 if [ "${LOCALDESKTOP_GPU:-1}" != 0 ] && [ -c /dev/dri/renderD0 ] && [ -r "$LOCALDESKTOP_TURNIP_ICD" ] \
     && [ -r /usr/local/lib/kgsl-drm-shim.so ]; then
     export VK_ICD_FILENAMES="$LOCALDESKTOP_TURNIP_ICD" MESA_LOADER_DRIVER_OVERRIDE=zink
-    for shim in kgsl-drm-shim kgsl-syncobj; do
-        [ -r "/usr/local/lib/$shim.so" ] && LOCALDESKTOP_GPU_PRELOAD="$LOCALDESKTOP_GPU_PRELOAD /usr/local/lib/$shim.so"
-    done
+    LOCALDESKTOP_GPU_PRELOAD="$LOCALDESKTOP_GPU_PRELOAD$LOCALDESKTOP_DRM_PRELOAD"
+
+    # Libraries resolving is not the same as the driver accepting this GPU. Turnip is a prebuilt
+    # part, so a phone newer than the part's Mesa is refused at device creation — "device (chip_id =
+    # …, gpu_id = …) is unsupported (VK_ERROR_INCOMPATIBLE_DRIVER)" — long after everything above
+    # looked healthy. The session then starts on the accelerated path, KWin or labwc fails to make a
+    # renderer, and the desktop is dead with a GPU that was never going to work (2026-12-28, an
+    # Adreno generation Mesa 26.2 does not know). So ask the driver, with the session's own preloads,
+    # and believe the answer. `timeout` keeps a hung probe from holding up the session.
+    if command -v vulkaninfo >/dev/null 2>&1; then
+        if ! LD_PRELOAD="$LOCALDESKTOP_GPU_PRELOAD" timeout 20 vulkaninfo --summary 2>/dev/null \
+            | grep -q 'deviceName'; then
+            echo "localdesktop-gpu: the GPU driver does not support this GPU; falling back to software rendering" >&2
+            LOCALDESKTOP_GPU=0
+            LOCALDESKTOP_GPU_PRELOAD=
+            unset VK_ICD_FILENAMES MESA_LOADER_DRIVER_OVERRIDE
+            # Tell the app, which decides whether to offer a render node at all before this session's
+            # successor starts. A node Mesa cannot drive sends it down the DRM path (kms_swrast, dumb
+            # buffers) and ends in a crash inside the vendor GL driver; with no node Mesa renders in
+            # software through wl_shm, which works. See proot::process::kgsl_render_node.
+            mkdir -p /etc/localdesktop 2>/dev/null
+            : > /etc/localdesktop/gpu-unusable 2>/dev/null
+        else
+            # The driver answered, so a later start must not keep withholding the node.
+            rm -f /etc/localdesktop/gpu-unusable 2>/dev/null
+        fi
+    fi
+fi
+
+if [ -n "$LOCALDESKTOP_GPU_PRELOAD" ]; then
     # Chromium's pool for software-decoded video (MappableSharedImageVideoFramePool) sometimes
     # hands the compositor frames whose chroma is still zero, which show as green flashes, mostly
     # while an Android overlay (shade, toast, notification) is up; without the pool, frames go
@@ -57,4 +126,23 @@ if [ "${LOCALDESKTOP_GPU:-1}" != 0 ] && [ -c /dev/dri/renderD0 ] && [ -r "$LOCAL
     # BRAVE_FLAGS on (its flags.conf holds --no-sandbox as one argument); /usr/local/bin/chromium
     # adds the same flag. Unset BRAVE_FLAGS to reproduce the bug.
     export BRAVE_FLAGS=--disable-gpu-memory-buffer-video-frames
+fi
+
+# No usable GPU: wlroots refuses to start on a software renderer unless this says so outright
+# ("Software rendering detected, please use the WLR_RENDERER_ALLOW_SOFTWARE environment variable"),
+# and it takes labwc down with it — the Xfce session's compositor, and Plasma Mobile's fallback.
+# KWin has no equivalent because it has no software path at all: nested in another compositor it
+# allocates through a DRM device, so with no driver it fails with "DRM_IOCTL_MODE_CREATE_DUMB
+# failed" and quits, and its QPainter backend is unsupported on that backend (2026-12-28 — the
+# earlier claim here that "KWin already composites with QPainter" was wrong). Plasma Mobile therefore
+# hands over to Xfce when this branch is taken; see startplasmamobile-localdesktop.
+# Only reached when the GPU is unusable, so an accelerated session is never nudged onto llvmpipe.
+if [ -z "$LOCALDESKTOP_GPU_PRELOAD" ]; then
+    export WLR_RENDERER_ALLOW_SOFTWARE=1
+    # And it must not allocate through the DRM node either. /dev/dri/renderD0 is the app's view of
+    # Qualcomm's KGSL device, which only behaves like a DRM device while the shims are preloaded —
+    # and they are not, here. Left to itself wlroots picks the GLES2 renderer, tries to lease that
+    # node and dies ("drmModeCreateLease failed: Inappropriate ioctl for device; unable to create
+    # allocator"). Pixman renders on the CPU into wl_shm buffers, which the app's compositor takes.
+    export WLR_RENDERER=pixman
 fi

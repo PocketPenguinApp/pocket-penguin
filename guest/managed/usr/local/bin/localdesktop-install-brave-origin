@@ -1,0 +1,248 @@
+#!/bin/sh
+# Installs Brave Origin (the stable channel) from Brave's own linux-arm64 release zip into
+# /opt/brave-origin, with a launcher and a menu entry:
+#
+#   localdesktop-install-brave-origin [url-or-zip]
+#
+# No package manager carries it. The AUR has brave-origin-nightly-bin, which is the nightly
+# channel and cannot be built inside proot anyway (makepkg's cp -a trips over proot's
+# .proot-meta-file entries, see localdesktop-install-plasma-mobile), and there is no pacman
+# package for the stable build at all — so it cannot live in a PackageSet in
+# src/core/platform.rs and is installed from the zip Brave publishes on every release instead.
+#
+# Re-running upgrades in place. The new tree is unpacked beside the old one and swapped in with a
+# rename, so a download that fails, a checksum that does not match, or a zip that holds something
+# unexpected leaves the working install exactly as it was and nothing half-written behind. Close
+# Brave before upgrading: the files of the replaced tree are unlinked once the swap is done, and
+# a running browser still reads from them.
+#
+# The argument takes a release URL or an already downloaded zip, for when GitHub's API is out of
+# reach (it allows 60 requests an hour per address).
+#
+# Managed by the Pocket Penguin app: it is rewritten on every app start, so local edits are lost
+# unless /etc/localdesktop/dev-keep-managed exists.
+set -eu
+
+API=https://api.github.com/repos/brave/brave-browser/releases
+PREFIX=/opt/brave-origin
+# A cut-off download is kept here, not in the work directory, so the next run resumes it instead
+# of fetching ~190 MB again over a phone connection (localdesktop-steam-install keeps its parts
+# for the same reason).
+CACHE=/var/cache/localdesktop/brave-origin
+STATE=$PREFIX/.localdesktop-asset
+
+# Pacman guests only. The zip needs no package manager, but nothing here has been tried on the
+# other bases, and those needed packages added before even the guest's own scripts worked
+# (gawk, dbus-daemon in FEDORA_XFCE, src/core/platform.rs).
+BACKEND=$(localdesktop-pkg backend 2>/dev/null || echo pacman)
+if [ "$BACKEND" != pacman ]; then
+    echo "localdesktop-install-brave-origin: only pacman guests are supported, this one is $BACKEND" >&2
+    exit 2
+fi
+
+# unzip is in no package list in src/core/platform.rs, so a guest may well not have it. bsdtar
+# reads zips too and ships with libarchive, which pacman itself depends on, so it is always there.
+if command -v unzip >/dev/null 2>&1; then
+    unpack() { unzip -q "$1" -d "$2"; }
+elif command -v bsdtar >/dev/null 2>&1; then
+    unpack() { bsdtar -xf "$1" -C "$2"; }
+else
+    echo "localdesktop-install-brave-origin: needs unzip or bsdtar to unpack the release zip" >&2
+    exit 1
+fi
+
+# The API answers on a single line, so commas become newlines before anything is read out of it;
+# that is enough to collect the asset URLs without a JSON parser (the guest has no jq, and
+# python3 is in no package list either).
+asset_urls() {
+    tr ',' '\n' | sed -n 's/.*"browser_download_url": *"\([^"]*\)".*/\1/p'
+}
+
+# brave-origin-<version>-linux-arm64.zip and nothing else. A digit right after the prefix is what
+# separates the stable build from brave-origin-beta-… and brave-origin-nightly-…, and
+# -linux-arm64.zip at the end keeps out the darwin, win32 and amd64 builds as well as the
+# brave-origin-v<version>-linux-arm64-symbols.zip debug archive that sits in the same release
+# (all four shapes checked against the API on 2026-12-28).
+stable_zip() {
+    grep -E '/brave-origin-[0-9][^/]*-linux-arm64\.zip$'
+}
+
+SOURCE=${1:-}
+URL=
+ZIP=
+if [ -n "$SOURCE" ] && [ -f "$SOURCE" ]; then
+    ZIP=$SOURCE
+    NAME=$(basename "$SOURCE")
+elif [ -n "$SOURCE" ]; then
+    URL=$SOURCE
+else
+    echo "== Asking GitHub which Brave Origin release is current"
+    # /releases/latest, not a scan: the channel is not in the API's "prerelease" flag, which the
+    # nightly releases carry as false as well (v1.104.30, 2026-12-28), so being marked latest is
+    # the only thing in the API that says "stable". The scan below is a fallback for a release
+    # that is published but not yet marked, and it filters on the asset name, never on the flag.
+    URL=$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 30 \
+        -H 'Accept: application/vnd.github+json' "$API/latest" 2>/dev/null |
+        asset_urls | stable_zip | head -n 1 || true)
+    if [ -z "$URL" ]; then
+        echo "== No Brave Origin build in the latest release, looking through the recent ones"
+        URL=$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 30 \
+            -H 'Accept: application/vnd.github+json' "$API?per_page=30" 2>/dev/null |
+            asset_urls | stable_zip | head -n 1 || true)
+    fi
+fi
+
+if [ -z "$ZIP" ]; then
+    if [ -z "$URL" ]; then
+        echo "localdesktop-install-brave-origin: found no brave-origin-<version>-linux-arm64.zip." \
+            "GitHub's API allows 60 requests an hour per address and answers 403 past that;" \
+            "pass the zip's URL or a downloaded copy as the argument." >&2
+        exit 1
+    fi
+    NAME=${URL##*/}
+fi
+
+if [ "$(cat "$STATE" 2>/dev/null || true)" = "$NAME" ] && [ -x "$PREFIX/brave" ]; then
+    echo "== $NAME is already installed in $PREFIX"
+    exit 0
+fi
+
+# The checksum comes before the download, so a copy left in the cache by an interrupted run can
+# be recognised as complete: resuming a file that is already whole makes the server answer 416
+# and curl fail.
+SUM=
+if [ -n "$URL" ]; then
+    SUM=$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 30 "$URL.sha256" 2>/dev/null |
+        sed -n 's/^\([0-9a-f]\{64\}\).*/\1/p' | head -n 1 || true)
+    [ -n "$SUM" ] || echo "== No .sha256 published beside $NAME, installing it unverified"
+fi
+
+verified() {
+    [ -n "$SUM" ] && [ -f "$ZIP" ] &&
+        [ "$(sha256sum < "$ZIP" | cut -d' ' -f1)" = "$SUM" ]
+}
+
+if [ -n "$URL" ]; then
+    ZIP=$CACHE/$NAME
+    mkdir -p "$CACHE"
+    if verified; then
+        echo "== Using the verified copy already in $CACHE"
+    else
+        # Without a checksum there is no way to tell a complete cached file from a truncated one,
+        # and resuming the complete one fails on 416, so that case starts over.
+        [ -n "$SUM" ] || rm -f "$ZIP"
+        echo "== Downloading $NAME (about 190 MB)"
+        if ! curl -fL --retry 5 --retry-delay 5 --retry-connrefused --connect-timeout 30 \
+            --speed-limit 4096 --speed-time 60 -C - -o "$ZIP" "$URL"; then
+            echo "localdesktop-install-brave-origin: could not download $NAME." \
+                "What arrived is kept in $CACHE, so running this again carries on from there." >&2
+            exit 1
+        fi
+        if [ -n "$SUM" ] && ! verified; then
+            rm -f "$ZIP"
+            echo "localdesktop-install-brave-origin: $NAME does not match its published sha256;" \
+                "the file was deleted, run this again to fetch it afresh." >&2
+            exit 1
+        fi
+    fi
+fi
+
+NEW=$PREFIX.new.$$
+OLD=$PREFIX.old
+# Beside the real tree, so the swap below is a rename on the same filesystem rather than a copy,
+# and so a failure anywhere above leaves /opt/brave-origin untouched.
+trap 'rm -rf "$NEW"' EXIT INT TERM
+rm -rf "$NEW"
+mkdir -p "$NEW"
+echo "== Unpacking $NAME"
+unpack "$ZIP" "$NEW"
+
+# The zip has no top-level directory: brave, brave-origin, chrome-sandbox, locales/, resources/
+# and the rest sit at its root (brave-origin-1.101.68-linux-arm64.zip, 446 entries). If that ever
+# changes, say what was found instead of installing a tree with no browser in it.
+if [ ! -f "$NEW/brave" ]; then
+    # Dropped from the cache as well: re-running would unpack the same wrong zip and fail again,
+    # and 190 MB of an archive we refuse to install is not worth keeping on a phone.
+    rm -f "$CACHE/$NAME"
+    echo "localdesktop-install-brave-origin: no brave binary in $NAME; its top level holds:" \
+        "$(ls "$NEW" | tr '\n' ' ')" >&2
+    exit 1
+fi
+
+# The zip does carry the Unix mode (0755 on the programs), but unzip and bsdtar do not agree on
+# honouring it, so the bits the browser needs are set outright.
+for prog in brave brave-origin chrome_crashpad_handler chrome-management-service chrome-sandbox; do
+    if [ -e "$NEW/$prog" ]; then
+        chmod 755 "$NEW/$prog"
+    fi
+done
+printf '%s\n' "$NAME" > "$NEW/.localdesktop-asset"
+
+echo "== Installing into $PREFIX"
+rm -rf "$OLD"
+if [ -d "$PREFIX" ]; then
+    mv "$PREFIX" "$OLD"
+fi
+mv "$NEW" "$PREFIX"
+rm -rf "$OLD"
+rm -f "$CACHE/$NAME"
+
+# Exec goes through this wrapper rather than straight to the binary, because
+# localdesktop-no-sandbox-entries only shadows a desktop entry whose Exec resolves next to a
+# chrome-sandbox file, and /usr/local/bin is not that place — so --no-sandbox has to come from
+# here or the browser dies on start.
+cat > /usr/local/bin/brave-origin <<'EOF'
+#!/bin/sh
+# Starts Brave Origin from /opt/brave-origin. Written by localdesktop-install-brave-origin.
+#
+# --no-sandbox: Chromium's sandbox needs CLONE_NEWUSER, which Android's SELinux blocks (the same
+# reason /usr/local/bin/chromium passes it, see setup_chromium_no_sandbox in setup.rs).
+# BRAVE_FLAGS holds --disable-gpu-memory-buffer-video-frames from
+# /usr/local/lib/localdesktop-gpu-env.sh (Chromium's software-video frame pool hands out frames
+# with zeroed chroma, seen as green flashes); the zip's own /opt/brave-origin/brave-origin
+# launcher is Chromium's stock wrapper and ignores that variable, so it is passed on here.
+# CHROME_WRAPPER is what Chromium re-executes when it restarts itself after an update, so it has
+# to name this wrapper: pointing it at the bare binary would lose the flags above.
+[ -x /opt/brave-origin/brave ] || {
+    echo "Brave Origin is not installed; run localdesktop-install-brave-origin" >&2
+    exit 127
+}
+CHROME_WRAPPER=/usr/local/bin/brave-origin
+export CHROME_WRAPPER
+# shellcheck disable=SC2086 # BRAVE_FLAGS is a flag list, splitting it is the point
+exec /opt/brave-origin/brave --no-sandbox ${BRAVE_FLAGS:-} "$@"
+EOF
+chmod 755 /usr/local/bin/brave-origin
+
+mkdir -p /usr/local/share/applications
+cat > /usr/local/share/applications/brave-origin.desktop <<'EOF'
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Brave Origin
+GenericName=Web Browser
+Comment=Browse the web with Brave Origin
+Exec=/usr/local/bin/brave-origin %U
+Icon=brave-origin
+Terminal=false
+StartupNotify=true
+Categories=Network;WebBrowser;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+EOF
+
+# The zip ships product_logo_<size>.png and no icon theme, so Icon=brave-origin would resolve to
+# nothing in either session's theme until the sizes are put where the theme looks.
+for size in 16 24 32 48 64 128 256; do
+    if [ -f "$PREFIX/product_logo_$size.png" ]; then
+        mkdir -p "/usr/local/share/icons/hicolor/${size}x${size}/apps"
+        cp "$PREFIX/product_logo_$size.png" \
+            "/usr/local/share/icons/hicolor/${size}x${size}/apps/brave-origin.png"
+    fi
+done
+
+# Only the MIME associations need the database; the menu picks up a new entry on its own.
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/local/share/applications 2>/dev/null || true
+fi
+
+echo "== Done: $NAME. Start it from the application menu, or with: brave-origin"

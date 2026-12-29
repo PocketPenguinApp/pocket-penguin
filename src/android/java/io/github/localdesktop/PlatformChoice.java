@@ -18,9 +18,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.BufferedReader;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -55,6 +57,14 @@ final class PlatformChoice {
         String name = "";
         boolean steam;
         boolean updates;
+        // Whether this base has a rootfs on the phone. Published by the app from the filesystem;
+        // never inferred from runningSession, which is empty for an install whose root carries no
+        // guest config — Fedora's does not, and offering to "set up" it would be a lie.
+        boolean present;
+        // The desktop this base's own install is running, or empty when it is not installed.
+        // Published per base by the app, because the settings process cannot read a guest config
+        // and the active install's desktop is not this one's.
+        String runningSession = "";
         final List<String> sessionIds = new ArrayList<>();
         final List<String> sessionNames = new ArrayList<>();
         final List<String> sessionLabels = new ArrayList<>();
@@ -65,6 +75,9 @@ final class PlatformChoice {
     private final List<Base> bases;
     private final LinearLayout sessionBox;
     private final TextView identity;
+    /** Only non-null once Linux is installed, alongside {@code apply}. */
+    private final TextView pending;
+    private final Button cancel;
     /** Null until Linux is installed: before that, the choice is saved with the other answers. */
     private final Button apply;
     private final List<RadioButton> baseButtons = new ArrayList<>();
@@ -84,9 +97,10 @@ final class PlatformChoice {
         if (installed) {
             // An install exists. The pickers still work, but applying them is a different, and
             // partly destructive, operation — so it goes behind a button and a confirmation.
-            Section.note(activity, box, "Installed: " + describe(GuestFiles.base(activity))
-                    + ". Changing the desktop keeps your files. Changing the distribution deletes"
-                    + " this install and everything in it.");
+            Section.note(activity, box, "Running: " + describe(GuestFiles.base(activity))
+                    + ". Each distribution you install keeps its own desktop and its own files, and"
+                    + " you choose which one starts. Adding another takes a few GB; deleting one is"
+                    + " offered separately, and says so plainly.");
         } else {
             Section.note(activity, box, "Which Linux to download and set up. The desktop packages"
                     + " come from that distribution's own mirrors, outside F-Droid's checks, the"
@@ -133,6 +147,11 @@ final class PlatformChoice {
         // On an existing install the choice is applied by an explicit, named action: writing the
         // request file the desktop process reads at its next start.
         if (installed) {
+            // What a choice already waiting to be applied says, and the way back out of it. A
+            // written request used to leave a disabled button and no way to change or cancel it,
+            // which strands anyone who picked the wrong desktop until the app next starts.
+            pending = Section.note(activity, box, "");
+            pending.setVisibility(View.GONE);
             apply = Section.action(activity, box, "Apply");
             apply.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -140,8 +159,18 @@ final class PlatformChoice {
                     confirm();
                 }
             });
+            cancel = Section.action(activity, box, "Cancel this change");
+            cancel.setVisibility(View.GONE);
+            cancel.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View which) {
+                    clearRequest();
+                }
+            });
         } else {
             apply = null;
+            pending = null;
+            cancel = null;
         }
 
         // What the app would install if the user changed nothing.
@@ -189,17 +218,27 @@ final class PlatformChoice {
                             }
                         }
                         showIdentity();
+                        // Separately, and not through showIdentity(): the button that performs the
+                        // operation must never depend on whether a descriptive line could be drawn.
+                        showApply();
                     }
                 }
             });
             sessionBox.addView(button);
             sessionButtons.add(button);
         }
+        // Start on the desktop this base's own install is running, so selecting Fedora shows
+        // Fedora's desktop rather than the running install's. Falls back to the first offered.
         chosenSession = 0;
+        int running = base.sessionIds.indexOf(base.runningSession);
+        if (running >= 0) {
+            chosenSession = running;
+        }
         if (!sessionButtons.isEmpty()) {
-            sessionButtons.get(0).setChecked(true);
+            sessionButtons.get(chosenSession).setChecked(true);
         }
         showIdentity();
+        showApply();
     }
 
     private void showIdentity() {
@@ -215,7 +254,6 @@ final class PlatformChoice {
         identity.setVisibility(View.VISIBLE);
         identity.setText("This is known as " + base.sessionLabels.get(chosenSession)
                 + ". Pocket Penguin keeps its own name and icon; that can be changed later.");
-        showApply();
     }
 
     /** Adds the choice to an editor the caller commits. Does nothing once Linux is installed. */
@@ -231,8 +269,9 @@ final class PlatformChoice {
     }
 
     /**
-     * Shows the button only when the selection differs from what is installed, and says in its
-     * label which of the two operations it is — one deletes a rootfs, the other does not.
+     * Shows what applying would do to the install the user has selected — which is not necessarily
+     * the one running. With two installs there are four different answers, and labelling them all
+     * "Apply" would hide which of them is about to happen.
      */
     private void showApply() {
         if (apply == null) {
@@ -241,17 +280,94 @@ final class PlatformChoice {
         Base base = bases.get(chosenBase);
         String session = chosenSession < base.sessionIds.size()
                 ? base.sessionIds.get(chosenSession) : "";
-        boolean sameBase = base.id.equals(GuestFiles.base(activity));
-        String installedSession = GuestFiles.session(activity);
-        // An install from before the marker carried a session: treat the desktop as unknown rather
-        // than claiming it matches, so the user can always re-apply.
-        boolean sameSession = !installedSession.isEmpty() && installedSession.equals(session);
-        if (sameBase && sameSession) {
-            apply.setVisibility(View.GONE);
+        boolean active = base.id.equals(GuestFiles.base(activity));
+        boolean baseInstalled = base.present;
+        // An install whose desktop is unknown counts as "a different desktop": re-applying is
+        // harmless (the packages are checked, not reinstalled) and claiming a match would hide the
+        // only control that can set one.
+        boolean sameSession = !base.runningSession.isEmpty() && base.runningSession.equals(session);
+
+        // A request already waiting is shown first: it, not the radios, is what the next start will
+        // act on, and it can be replaced or cancelled.
+        String waiting = readRequest();
+        if (pending != null) {
+            if (waiting.isEmpty()) {
+                pending.setVisibility(View.GONE);
+            } else {
+                pending.setVisibility(View.VISIBLE);
+                pending.setText("Waiting to be applied: " + describeRequest(waiting)
+                        + ". It happens the next time the app starts, and you can change or cancel"
+                        + " it until then.");
+            }
+        }
+        if (cancel != null) {
+            cancel.setVisibility(waiting.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+
+        if (!baseInstalled) {
+            // Not on the phone at all: this is an install, and confirm() asks keep-or-replace.
+            apply.setVisibility(View.VISIBLE);
+            apply.setText("Set up " + base.name);
             return;
         }
-        apply.setVisibility(View.VISIBLE);
-        apply.setText(sameBase ? "Change the desktop" : "Set up " + base.name);
+        if (!sameSession) {
+            // Installed, but with a different desktop. Naming the distribution matters here: this
+            // changes Fedora's desktop while Arch may be the one running.
+            apply.setVisibility(View.VISIBLE);
+            apply.setText("Change " + base.name + "'s desktop");
+            return;
+        }
+        if (!active) {
+            // Installed with this very desktop, just not the one that starts.
+            apply.setVisibility(View.VISIBLE);
+            apply.setText("Start " + base.name + " from now on");
+            return;
+        }
+        // Installed, this desktop, already running: nothing to apply.
+        apply.setVisibility(View.GONE);
+    }
+
+    /** The request waiting to be applied, or an empty string. */
+    private String readRequest() {
+        File file = new File(activity.getFilesDir(), REQUEST);
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new FileInputStream(file), "UTF-8"))) {
+            String line = reader.readLine();
+            return line == null ? "" : line.trim();
+        } catch (IOException absent) {
+            return "";
+        }
+    }
+
+    /** "Fedora with Xfce", from the two or three words in a request line. */
+    private String describeRequest(String request) {
+        String[] words = request.split("\\s+");
+        String baseName = words.length > 0 ? describe(words[0]) : request;
+        if (words.length < 2) {
+            return baseName;
+        }
+        for (Base base : bases) {
+            if (!base.id.equals(words[0])) {
+                continue;
+            }
+            int index = base.sessionIds.indexOf(words[1]);
+            if (index >= 0) {
+                return baseName + " with " + base.sessionNames.get(index);
+            }
+        }
+        return baseName;
+    }
+
+    /** Drops a request that has not been applied yet, so a wrong choice is not a one-way door. */
+    private void clearRequest() {
+        File file = new File(activity.getFilesDir(), REQUEST);
+        if (file.exists() && !file.delete()) {
+            Log.w(TAG, "Could not remove the pending request");
+            Toast.makeText(activity, "Could not cancel the change.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(activity, "The change was cancelled.", Toast.LENGTH_SHORT).show();
+        showApply();
     }
 
     /** Free space on the phone, in whole gigabytes — a number that can be measured honestly. */
@@ -272,18 +388,41 @@ final class PlatformChoice {
         final String baseId = base.id;
         final String sessionId = chosenSession < base.sessionIds.size()
                 ? base.sessionIds.get(chosenSession) : "";
-        boolean sameBase = baseId.equals(GuestFiles.base(activity));
         String name = chosenSession < base.sessionNames.size()
                 ? base.sessionNames.get(chosenSession) : base.name;
         final String current = describe(GuestFiles.base(activity));
+        boolean baseInstalled = base.present;
+        boolean sameSession = !base.runningSession.isEmpty()
+                && base.runningSession.equals(sessionId);
 
-        if (sameBase) {
-            // Not destructive, and it should not read as though it were.
+        if (baseInstalled && sameSession) {
+            // Already installed with this desktop: this only changes which install starts. Nothing
+            // is downloaded and nothing is removed, so it does not need a warning, just a sentence.
             new AlertDialog.Builder(activity)
-                    .setTitle("Change the desktop to " + name + "?")
-                    .setMessage("Your Linux install and everything in it stays. " + name + "'s"
-                            + " packages are downloaded and installed the next time the app"
-                            + " starts, which takes a while and needs a network connection.")
+                    .setTitle("Start " + base.name + " from now on?")
+                    .setMessage(base.name + " is already set up with " + name + ". It becomes the"
+                            + " one that starts; " + current + " stays exactly as it is and you can"
+                            + " switch back whenever you like.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Start " + base.name, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            request(baseId, sessionId, false);
+                        }
+                    })
+                    .show();
+            return;
+        }
+
+        if (baseInstalled) {
+            // Installed, different desktop. Not destructive, and it should not read as though it
+            // were — and it names the distribution, because this may not be the running one.
+            new AlertDialog.Builder(activity)
+                    .setTitle("Change " + base.name + "'s desktop to " + name + "?")
+                    .setMessage("Everything in the " + base.name + " install stays: your files, the"
+                            + " programs you added, your settings. " + name + "'s packages are"
+                            + " downloaded and installed the next time " + base.name + " starts,"
+                            + " which takes a while and needs a network connection.")
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Change the desktop", new DialogInterface.OnClickListener() {
                         @Override
@@ -379,10 +518,9 @@ final class PlatformChoice {
                 .apply();
         Toast.makeText(activity, "This happens the next time the app starts",
                 Toast.LENGTH_LONG).show();
-        if (apply != null) {
-            apply.setEnabled(false);
-            apply.setText("Set up at the next start");
-        }
+        // Re-render rather than disable: the screen now shows what is waiting, and offers to
+        // change or cancel it. Disabling the button left no way back from a wrong choice.
+        showApply();
     }
 
     private String describe(String baseId) {
@@ -422,6 +560,8 @@ final class PlatformChoice {
                 Base base = new Base();
                 base.id = entry.getString("id");
                 base.name = entry.getString("name");
+                base.runningSession = entry.optString("runningSession", "");
+                base.present = entry.optBoolean("present", false);
                 base.steam = entry.optBoolean("steam", false);
                 base.updates = entry.optBoolean("updates", false);
                 JSONArray sessions = entry.getJSONArray("sessions");

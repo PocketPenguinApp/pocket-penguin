@@ -87,6 +87,19 @@ fn kgsl_render_node() -> Option<&'static String> {
     use std::os::unix::fs::{symlink, MetadataExt};
     static NODE: OnceLock<Option<String>> = OnceLock::new();
     NODE.get_or_init(|| {
+        // The node is offered even when the guest's probe has found no usable GPU driver
+        // (/etc/localdesktop/gpu-unusable, written by localdesktop-gpu-env.sh).
+        //
+        // Withholding it was tried on 2026-12-28, on the theory that Mesa would then take plain
+        // swrast and present through wl_shm. It does not help: KWin 6.8's nested Wayland backend
+        // needs a DRM node for its GL compositor even when nested, and without one it reports
+        // "Configured compositor not supported by Platform", then "The used windowing system
+        // requires compositing", then "We are going to quit KWin now as it is broken". Withholding
+        // also cannot be undone, because the probe that would clear the marker needs the node it
+        // withholds.
+        //
+        // So a compositor that allocates through DRM needs the node *and* buffers the app's EGL can
+        // import, which a memfd is not — see guest/managed/usr/local/src/kgsl-drm-shim.c.
         let rdev = fs::metadata(KGSL_DEVICE).ok()?.rdev();
         let major = ((rdev >> 8) & 0xfff) | ((rdev >> 32) & !0xfff);
         let minor = (rdev & 0xff) | ((rdev >> 12) & !0xff);

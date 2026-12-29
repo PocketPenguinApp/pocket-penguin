@@ -16,7 +16,7 @@ set -eu
 
 PACKAGES="plasma-mobile plasma-nano plasma-settings plasma-keyboard plasma-integration
     breeze breeze-gtk breeze-icons qqc2-breeze-style kde-gtk-config qt6-wayland qt6ct
-    angelfish index-fm kasts kclock koko kweather qmlkonsole
+    angelfish kasts kclock koko kweather qmlkonsole
     noto-fonts-emoji noto-fonts-cjk vulkan-icd-loader vulkan-tools mesa-utils python-gobject
     pipewire-pulse"
 # pipewire-pulse is listed because the app's IgnorePkg pins the PipeWire packages (it runs its own
@@ -34,8 +34,15 @@ fi
 if [ -n "$BRAVE_PKG" ]; then
     echo "== Installing Brave Origin Nightly from $BRAVE_PKG"
     pacman -U --needed --noconfirm "$BRAVE_PKG"
+elif command -v localdesktop-install-brave-origin >/dev/null 2>&1; then
+    # No hand-built package, so take the official build instead. Brave publishes prebuilt
+    # linux-arm64 archives of Brave Origin, which need no AUR, no makepkg and no second machine —
+    # the reason the nightly above had to be built on a PC and copied over is that makepkg's `cp -a`
+    # trips over proot's .proot-meta-file entries, which has not changed.
+    echo "== Installing Brave Origin (official build)"
+    localdesktop-install-brave-origin || echo "== Brave Origin install failed; the desktop is unaffected"
 else
-    echo "== Skipping Brave Origin Nightly: no package given (see the comment at the top of $0)"
+    echo "== Skipping Brave: no package given and no installer found (see the comment at the top of $0)"
 fi
 
 echo "== Selecting the Plasma Mobile session in $CONFIG"

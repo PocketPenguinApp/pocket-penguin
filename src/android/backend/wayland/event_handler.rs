@@ -598,11 +598,41 @@ pub fn handle(event: CentralizedEvent, backend: &mut WaylandBackend, event_loop:
 /// toplevels get it through [`State::set_host_geometry`], in logical units for the scale-aware ones.
 fn resize_desktop(backend: &mut WaylandBackend, window: Size<i32, Physical>) {
     let size: Size<i32, Physical> = (window.w, (window.h - backend.keyboard_inset).max(1)).into();
+    // Both sources of truth for the window's size, because they were found to disagree by a pixel
+    // in each direction and the mode the guest renders into follows winit's answer.
+    log::info!(
+        "resize: winit says {}x{}, ndk says {:?}, keyboard inset {}, guest scale {} -> mode {}x{}",
+        window.w,
+        window.h,
+        backend
+            .graphic_renderer
+            .as_ref()
+            .and_then(|winit| winit.ndk_window_size()),
+        backend.keyboard_inset,
+        backend.guest_scale_factor,
+        size.w,
+        size.h
+    );
     super::frame_stats::window_resized(
         size.w,
         size.h,
         (size.w, size.h) == (backend.compositor.state.size.w, backend.compositor.state.size.h),
     );
+
+    // A resize to the size we already have is not a resize. Android delivers these (a fold, a
+    // rotation that lands back, an inset that cancels out), and acting on one sends KWin a fresh
+    // mode and a configure for every surface, which it answers by rebuilding its scene — a black
+    // frame reaches the screen while it does, seen as a flash during use. The scale is part of the
+    // comparison because the same size at a different scale is a real change.
+    let unchanged = (size.w, size.h)
+        == (
+            backend.compositor.state.size.w,
+            backend.compositor.state.size.h,
+        )
+        && backend.guest_scale_factor == backend.compositor.state.scale;
+    if unchanged {
+        return;
+    }
 
     if let Some(output) = &backend.compositor.output {
         output.change_current_state(
@@ -630,6 +660,98 @@ fn resize_desktop(backend: &mut WaylandBackend, window: Size<i32, Physical>) {
     schedule_frame(backend);
 }
 
+/// Tells the guest that this session is genuinely drawing, by removing the marker its launcher
+/// wrote before loading the frame-completion shim (see the no-GPU branch of
+/// startplasmamobile-localdesktop). Finding the marker on the next start is what makes the launcher
+/// skip the shim, so a start that wedges the session disables it automatically.
+///
+/// Presented frames are the signal because they are the one thing a wedged session cannot produce.
+/// Clearing it on a timer, or on KWin merely being alive, was tried first and is wrong in both
+/// directions: KWin stayed alive through the deadlock that blacked the screen, and the timer never
+/// fired on a session that was working perfectly well.
+fn clear_shim_marker_once() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    /// Enough presented frames to mean the desktop really came up, and low enough to be reached on
+    /// a desktop that is merely sitting there. A settled Plasma session redraws only when something
+    /// changes: measured on this phone at about 30 frames in the first two minutes and `0.0/s`
+    /// thereafter, so thresholds of 240 and then 48 were both never reached, the marker stayed set,
+    /// and the next start silently ran without the shim. A wedged session presents *zero* — the
+    /// deadlock that blacked the screen logged `redraws=0.0/s` throughout and never reached this
+    /// function at all — so separating "drew the desktop" from "wedged" needs a small number, not a
+    /// large one. Raising it protects against nothing and reintroduces that bug.
+    const FRAMES: u32 = 8;
+    static PRESENTED: AtomicU32 = AtomicU32::new(0);
+    let seen = PRESENTED.fetch_add(1, Ordering::Relaxed);
+    if seen != FRAMES {
+        return;
+    }
+    // Follows the configured guest root, so it is still right for a base whose rootfs is not
+    // `files/arch` (a nested `roots/<id>`), unlike a hard-coded path.
+    let marker =
+        std::path::Path::new(crate::core::config::guest_root()).join("etc/localdesktop/finish-shim-starting");
+    // Logged whether or not the file was there: a silent "not found" is indistinguishable from this
+    // function never running, and telling those two apart cost a device session.
+    match std::fs::remove_file(&marker) {
+        Ok(()) => log::info!(
+            "frame completion: {FRAMES} frames presented, cleared {}",
+            marker.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => log::info!(
+            "frame completion: {FRAMES} frames presented, no marker at {} (shim not in use)",
+            marker.display()
+        ),
+        Err(error) => log::warn!("frame completion: could not clear {}: {error}", marker.display()),
+    }
+}
+
+/// Report the frame as presented once it has been swapped; nested compositors (KWin) pace
+/// their own rendering from this feedback.
+fn report_presented(
+    compositor: &mut super::Compositor,
+    presentation_feedback: Vec<smithay::wayland::presentation::PresentationFeedbackCallback>,
+) {
+    compositor.frame_seq += 1;
+    match &compositor.output {
+        Some(output) => {
+            let now = Duration::from(compositor.clock.now());
+            let mode = output.current_mode().filter(|mode| mode.refresh > 0);
+            let period = mode.map(|mode| Duration::from_secs_f64(1000.0 / mode.refresh as f64));
+            // The time the display latched this frame, not the time we finished drawing it: a
+            // client pacing on the latter re-derives a vblank that drifts by however long the
+            // scene took, and KWin then commits off-cadence (DroidDeck issue #634 measured a
+            // quarter of all present intervals off-cadence from exactly this). One refresh is the
+            // sanity window — beyond that the tick is stale and our own clock is the better
+            // answer.
+            let presented_at = period
+                .and_then(|period| super::frame_clock::last_vsync(now, period))
+                .unwrap_or(now);
+            compositor.last_presented_at = Some(presented_at);
+            // The panel's own period, not a rate derived from how fast we are actually going.
+            //
+            // Reporting a slower interval was tried on 2026-12-29 and made things worse, twice:
+            // KWin treats this value as a throttle rather than as advice, so a conservative report
+            // makes it draw less often, which makes the next measurement slower, which lowers the
+            // report again. Unclamped that took synctest from 25.6 to 7.9 fps; clamped at four
+            // refreshes it still only reached 18.0 fps and moved the bulk of present gaps from
+            // 25-50 ms into 50-100 ms. An adaptive frame rate has to come from somewhere that does
+            // not feed back into itself — a user's setting, or Android's own
+            // `ANativeWindow_setFrameRate` — not from this number. See ROADMAP.md.
+            let refresh = period.map(Refresh::fixed).unwrap_or(Refresh::Unknown);
+            for feedback in presentation_feedback {
+                feedback.presented(
+                    output,
+                    presented_at,
+                    refresh,
+                    compositor.frame_seq,
+                    wp_presentation_feedback::Kind::Vsync,
+                );
+            }
+        }
+        None => presentation_feedback
+            .into_iter()
+            .for_each(|feedback| feedback.discarded()),
+    }
+}
 /// Show the phone's screen as a blank trackpad; `TrackpadControls` draws its outline on top.
 pub fn paint_trackpad(backend: &mut WaylandBackend) {
     if let Some(winit) = backend.graphic_renderer.as_mut() {
@@ -815,6 +937,9 @@ fn release_frame_callbacks(backend: &mut WaylandBackend, why: super::frame_stats
         send_frames_surface_tree(surface, time);
     }
     backend.callbacks_released_at = Some(Instant::now());
+    // The guest's production time is measured from here to its next commit — its own work, which
+    // is what an adaptive refresh rate must be based on (see `frame_rate`).
+    super::frame_rate::note_release(Instant::now());
     super::frame_stats::callbacks_released(why);
 }
 
@@ -1165,6 +1290,19 @@ fn render(backend: &mut WaylandBackend) -> Result<(), String> {
             .map_err(|error| format!("Failed to submit frame: {error}"))?;
     }
     super::frame_stats::redrawn(submitting - started, submitting.elapsed());
+    clear_shim_marker_once();
+
+    // Adaptive refresh (off unless `files/adaptive-refresh` exists): fold this frame's cost into
+    // the estimate and, when it has moved enough, ask Android to run the panel at a rate this
+    // stack can hold. The guest is still told the panel's real mode, so nothing feeds back on
+    // itself — the mechanism that broke the first attempt.
+    if super::frame_rate::enabled() {
+        let produce = super::frame_rate::take_produce(started);
+        super::frame_rate::note_frame(produce, submitting - started);
+        if let Some(millihz) = super::frame_rate::target_millihz(backend.refresh_millihz) {
+            winit.request_frame_rate(millihz);
+        }
+    }
 
     let compositor = &mut backend.compositor;
     for surface in compositor.state.xdg_shell_state.toplevel_surfaces() {
@@ -1172,30 +1310,8 @@ fn render(backend: &mut WaylandBackend) -> Result<(), String> {
     }
 
     // Report the frame as presented once it has been swapped; nested compositors (KWin) pace
-    // their own rendering from this feedback.
-    compositor.frame_seq += 1;
-    match &compositor.output {
-        Some(output) => {
-            let now = Duration::from(compositor.clock.now());
-            let refresh = output
-                .current_mode()
-                .filter(|mode| mode.refresh > 0)
-                .map(|mode| Refresh::fixed(Duration::from_secs_f64(1000.0 / mode.refresh as f64)))
-                .unwrap_or(Refresh::Unknown);
-            for feedback in presentation_feedback {
-                feedback.presented(
-                    output,
-                    now,
-                    refresh,
-                    compositor.frame_seq,
-                    wp_presentation_feedback::Kind::Vsync,
-                );
-            }
-        }
-        None => presentation_feedback
-            .into_iter()
-            .for_each(|feedback| feedback.discarded()),
-    }
+    // their own rendering from this feedback, including the rate they aim at.
+    report_presented(compositor, presentation_feedback);
     if let Err(error) = compositor.display.flush_clients() {
         log::warn!("Failed to flush Wayland clients: {error}");
     }

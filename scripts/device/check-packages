@@ -1,0 +1,91 @@
+#!/bin/sh
+# Check every package name in the registry against a guest's own repositories.
+#
+#   scripts/device/check-packages                 the installed Arch root
+#   LD_ROOT=roots/fedora scripts/device/check-packages
+#
+# A package that leaves the repositories breaks only *fresh* installs: an existing install answers
+# the check command and never runs the install, so a dead name can sit in the registry for months
+# and then take down the first start on a new phone (`target not found: index-fm`, 2026-12-28).
+# This asks the phone, not a web page, so the answer is for the repositories that device actually
+# uses — Arch Linux ARM's mirrors are not archlinux.org's, and a base's answer changes with its
+# release.
+#
+# The names are read out of src/core/platform.rs, which has one shape: `static NAME: PackageSet`,
+# an `install:` array of quoted names, ending at `};`. A set written differently is silently
+# skipped, so the count printed at the end is worth reading.
+set -eu
+HERE=$(cd "$(dirname "$0")/../.." && pwd)
+REGISTRY=$HERE/src/core/platform.rs
+ROOT=${LD_ROOT:-arch}
+
+# Which package manager the root uses, and whose names to check: a Fedora name is correctly absent
+# from Arch's repositories, so checking every set against one guest would cry wolf on half of them.
+case $ROOT in
+    *fedora*) BASE=fedora ; REFRESH='true' ; AVAILABLE='dnf list --quiet --available' ; AVAILABLE_GROUP='dnf group info' ;;
+    *) BASE=arch ; REFRESH='mkdir -p /tmp/pacq && pacman -Sy --dbpath /tmp/pacq --logfile /dev/null >/dev/null 2>&1' ; AVAILABLE='pacman -Si --dbpath /tmp/pacq' ; AVAILABLE_GROUP='pacman -Sg --dbpath /tmp/pacq' ;;
+esac
+
+# `field` is `install` or `groups`: a group is not a package and the query differs. pacman answers
+# `-Si xfce4` with "target not found" because xfce4 is a group, which is why the registry records
+# the two separately rather than leaving the reader to know Arch's conventions.
+extract() {
+    awk -v want="$BASE" -v field="$1" '
+        /^static [A-Z_]+: PackageSet/ { inset = 1; base = ""; collecting = 0 }
+        inset && /base: "/ {
+            match($0, /"[^"]+"/)
+            base = substr($0, RSTART + 1, RLENGTH - 2)
+        }
+        inset && $0 ~ (field ": &\\[") { collecting = 1 }
+        collecting && base == want && /"/ {
+            line = $0
+            while (match(line, /"[^"]+"/)) {
+                name = substr(line, RSTART + 1, RLENGTH - 2)
+                if (name != base) { print name }
+                line = substr(line, RSTART + RLENGTH)
+            }
+        }
+        collecting && /\],/ { collecting = 0 }
+        /^};/ { inset = 0 }
+    ' "$REGISTRY" | sort -u
+}
+
+names=$(extract install)
+groups=$(extract groups)
+
+# A name that appears in both lists is a group that `install` passes to the package manager — pacman
+# takes a group there happily, but `-Si` on it reports "target not found", which is what made this
+# script cry wolf about xfce4 on its first run. Query each name the way the registry classifies it.
+if [ -n "$groups" ]; then
+    group_file=$(mktemp)
+    printf '%s\n' "$groups" > "$group_file"
+    names=$(printf '%s\n' "$names" | grep -vxF -f "$group_file" || true)
+    rm -f "$group_file"
+fi
+
+count=$(printf '%s\n' "$names" | wc -l)
+group_count=$(printf '%s\n' "$groups" | grep -c . || true)
+echo "== Checking $count package names and $group_count groups from the registry against $ROOT's repositories"
+
+# One guest invocation: starting proot per package would take minutes.
+script="$REFRESH
+for p in $(printf '%s' "$names" | tr '\n' ' '); do
+    if $AVAILABLE \"\$p\" >/dev/null 2>&1; then :; else echo \"MISSING \$p\"; fi
+done
+for g in $(printf '%s' "$groups" | tr '\n' ' '); do
+    if $AVAILABLE_GROUP \"\$g\" >/dev/null 2>&1; then :; else echo \"MISSING GROUP \$g\"; fi
+done
+echo done-checking"
+
+out=$(LD_ROOT=$ROOT "$HERE/scripts/device/ld-exec" "$script" 2>&1 | grep -v 'proot warning')
+printf '%s\n' "$out" | grep -v '^done-checking$' || true
+
+if ! printf '%s\n' "$out" | grep -q '^done-checking$'; then
+    echo "The check did not finish — the guest may have no network, or no package database yet." >&2
+    exit 1
+fi
+if printf '%s\n' "$out" | grep -q '^MISSING '; then
+    echo "Fix those names before a fresh install meets them." >&2
+    exit 1
+fi
+echo "All $count names resolve."

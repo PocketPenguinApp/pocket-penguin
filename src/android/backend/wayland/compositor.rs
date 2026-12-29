@@ -70,6 +70,9 @@ pub struct Compositor {
     /// Clock and frame counter reported to clients through wp_presentation feedback.
     pub clock: Clock<Monotonic>,
     pub frame_seq: u64,
+    /// When the display latched the previous frame, for measuring the rate this stack can
+    /// actually sustain (see `event_handler::pacing`). In the clock's own timebase.
+    pub last_presented_at: Option<std::time::Duration>,
 }
 
 pub struct State {
@@ -236,6 +239,33 @@ impl ServerDndGrabHandler for State {
     fn send(&mut self, _mime_type: String, _fd: OwnedFd, _seat: Seat<Self>) {}
 }
 
+/// Flushes the CPU writes behind a surface's newly committed dma-buf, if it has one.
+///
+/// A commit is the only point at which the guest says a frame is finished, so it is where the cache
+/// maintenance belongs (see [`crate::android::ahb_allocator::flush_cpu_writes`] for why any is
+/// needed at all). Buffers that are not dma-bufs — `wl_shm`, which the guest copies into memory this
+/// process already owns — need nothing.
+fn flush_committed_dmabuf(surface: &WlSurface) {
+    use smithay::wayland::compositor::BufferAssignment;
+
+    with_states(surface, |states| {
+        let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+        let Some(BufferAssignment::NewBuffer(buffer)) = &attributes.current().buffer else {
+            return;
+        };
+        let Ok(dmabuf) = smithay::wayland::dmabuf::get_dmabuf(buffer) else {
+            return;
+        };
+        for fd in dmabuf.handles() {
+            crate::android::ahb_allocator::flush_cpu_writes(fd);
+        }
+        // Once per frame, not once per buffer: the renderer imports a texture the first time it
+        // sees a buffer and reuses it afterwards, so an import-time probe would miss every frame
+        // after the first.
+        super::frame_stats::probe_committed_dmabuf(dmabuf);
+    });
+}
+
 impl CompositorHandler for State {
     fn compositor_state(&mut self) -> &mut CompositorState {
         &mut self.compositor_state
@@ -276,6 +306,7 @@ impl CompositorHandler for State {
         }
         self.configure_on_initial_commit(surface);
         on_commit_buffer_handler::<Self>(surface);
+        flush_committed_dmabuf(surface);
         self.render_pending |= attached;
         self.frame_pending = true;
     }
@@ -622,6 +653,7 @@ impl Compositor {
             output_global: None,
             clock,
             frame_seq: 0,
+            last_presented_at: None,
         })
     }
 }

@@ -110,6 +110,64 @@ pub enum Launch {
     SelfContained { command: &'static str },
 }
 
+/// What a session needs from the phone's hardware.
+///
+/// Sits beside `AppliesTo`, which answers a different question — which *guests* a managed file or
+/// setup stage applies to. This one answers which *phones* a desktop can draw on.
+///
+/// Packages and a launch command are not enough to know whether a desktop can run here. Plasma
+/// Mobile needs accelerated compositing: with no usable GPU, KWin starts, accepts clients on its own
+/// socket, logs "The used windowing system requires compositing" and then presents nothing at all —
+/// no crash, no exit, no error, forever (2026-12-28, an Adreno generation Turnip refuses). Xfce on
+/// the same phone, software-rendered through labwc and pixman, draws a full desktop. That
+/// difference is a property of the session, so the session is where it is recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Needs {
+    pub gpu: GpuNeed,
+}
+
+/// Whether a session can draw without a working GPU driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuNeed {
+    /// Runs on software rendering. Slow, but it draws.
+    Optional,
+    /// Needs a GPU driver that accepts this device. Without one the session is not merely slow —
+    /// it shows nothing, which is indistinguishable from a hang to the person holding the phone.
+    ///
+    /// Plasma Mobile is the case that proved this, and it is structural rather than a matter of
+    /// configuration. KWin 6 nested in another Wayland compositor allocates through a DRM device:
+    /// with no usable driver it reports `DRM_IOCTL_MODE_CREATE_DUMB failed: Inappropriate ioctl for
+    /// device`, then "Could not find a suitable render format", then "Failed to find a working
+    /// output layer configuration". Its CPU path (QPainter) is not supported by the nested backend
+    /// at all — `KWIN_COMPOSE=Q` is answered with "Configured compositor not supported by Platform"
+    /// — so there is nothing to fall back to inside KWin. Five combinations were tried on a phone
+    /// whose GPU Mesa has no entry for (QPainter; QPainter + llvmpipe; OpenGL + llvmpipe; plus the
+    /// KGSL shims; plus `KWIN_COMPOSE=O2` with `KWIN_RENDER_NODES`): every one ended in a black
+    /// screen with every process alive (2026-12-28). Xfce on the same phone draws through labwc and
+    /// pixman into wl_shm buffers, which needs no DRM device at all.
+    Accelerated,
+}
+
+/// What the phone can actually offer, as decided by probing rather than inference.
+///
+/// A library resolving says nothing about a driver working, and a driver loading says nothing about
+/// it accepting the GPU: both have preceded a dark screen here. The only trustworthy source is the
+/// driver's own answer, so this is built from a probe and cached, never guessed from device names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceCapabilities {
+    /// A GPU driver accepted this device and reported a usable Vulkan device.
+    pub gpu: bool,
+}
+
+impl DeviceCapabilities {
+    /// What to assume before a probe has run. Optimistic on purpose: a session that needs a GPU is
+    /// still offered on an unprobed phone, because refusing one that would have worked is the worse
+    /// mistake, and the probe runs before the session starts.
+    pub const fn unknown() -> Self {
+        Self { gpu: true }
+    }
+}
+
 /// A desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Session {
@@ -125,6 +183,22 @@ pub struct Session {
     /// Roughly how many processes the session runs, for the child-process-limit warning: Android
     /// kills the lot above its cap (see `ChildProcessLimit`). A hint for wording, not a promise.
     pub heavy: bool,
+    /// What this session needs from the phone. See `Needs`.
+    pub needs: Needs,
+}
+
+impl Session {
+    /// Whether this session can draw on a phone with these capabilities.
+    ///
+    /// Note what this is *not*: a prediction of whether the session will be fast or pleasant. It
+    /// answers only "will anything appear on the screen", because that is the difference between a
+    /// desktop and a black rectangle.
+    pub fn runs_on(&self, device: DeviceCapabilities) -> bool {
+        match self.needs.gpu {
+            GpuNeed::Optional => true,
+            GpuNeed::Accelerated => device.gpu,
+        }
+    }
 }
 
 /// What one (base, session) pair needs installed.
@@ -142,6 +216,14 @@ pub struct PackageSet {
     /// instead. pacman has these (`xfce4` pulls in xfce4-session, xfce4-panel and the rest);
     /// Fedora's equivalent would be `@groups`, which these sets do not use.
     pub groups: &'static [&'static str],
+    /// Another session on the same base whose packages this one needs as well.
+    ///
+    /// Not a convenience: `startplasmamobile-localdesktop` retries through a bare `labwc` if KWin
+    /// dies within 30 seconds and then falls back to `startxfce4-localdesktop`, so a Plasma Mobile
+    /// install without Xfce has nothing to fall back to and a failed compositor becomes a dead
+    /// session. On the phone this was satisfied by accident — Xfce was installed first and Plasma
+    /// Mobile layered on top — which no fresh install reproduces.
+    pub builds_on: Option<&'static str>,
 }
 
 /// What a pair is called where the two have a name of their own.
@@ -224,6 +306,11 @@ const XFCE: Session = Session {
         command: "/usr/local/bin/startxfce4-localdesktop",
     },
     heavy: false,
+    // labwc renders through pixman when there is no GPU, and draws a full desktop that way: this is
+    // the foundation every other session falls back to, so it must never require one.
+    needs: Needs {
+        gpu: GpuNeed::Optional,
+    },
 };
 
 const PLASMA_MOBILE: Session = Session {
@@ -238,6 +325,12 @@ const PLASMA_MOBILE: Session = Session {
         command: "/usr/local/bin/startplasmamobile-localdesktop",
     },
     heavy: true,
+    // KWin without a GPU driver that accepts the device does not fail — it runs, takes clients, and
+    // presents nothing at all, which looks exactly like a hang. Verified both ways on one phone:
+    // black under KWin with a live Qt client inside it, a full desktop under Xfce minutes later.
+    needs: Needs {
+        gpu: GpuNeed::Accelerated,
+    },
 };
 
 static SESSIONS: &[Session] = &[XFCE, PLASMA_MOBILE];
@@ -288,9 +381,18 @@ static ARCH_XFCE: PackageSet = PackageSet {
         "pipewire-alsa",
         "wl-clipboard",
     ],
+    // The foundation: Xfce is what everything else falls back to.
+    builds_on: None,
 };
 
 /// Plasma Mobile's packages, from `localdesktop-install-plasma-mobile`, which this replaces.
+///
+/// A name that leaves the repositories breaks only *fresh* installs: an existing one answers the
+/// check and never runs the install, so the list can rot unnoticed for months. `index-fm` (Maui's
+/// file browser) was dropped from Arch entirely — no replacement under another name — and took the
+/// first install on a new phone down with `target not found: index-fm` after ten attempts
+/// (2026-12-28). `scripts/device/check-packages` checks every name in this file against a guest's
+/// own repositories; run it before trusting a set.
 /// `pipewire-pulse` is here because the app runs its own PipeWire and holds the guest's, and a
 /// held package is never pulled in as a dependency (plasma-pa needs it).
 static ARCH_PLASMA_MOBILE: PackageSet = PackageSet {
@@ -310,7 +412,6 @@ static ARCH_PLASMA_MOBILE: PackageSet = PackageSet {
         "qt6-wayland",
         "qt6ct",
         "angelfish",
-        "index-fm",
         "kasts",
         "kclock",
         "koko",
@@ -326,6 +427,8 @@ static ARCH_PLASMA_MOBILE: PackageSet = PackageSet {
     ],
     groups: &[],
     check: &["plasma-mobile", "plasma-nano", "plasma-settings", "breeze", "qt6-wayland"],
+    // KWin dying must land on labwc and then Xfce, not on nothing.
+    builds_on: Some("xfce"),
 };
 
 static PACKAGE_SETS: &[&PackageSet] = &[&ARCH_XFCE, &ARCH_PLASMA_MOBILE, &FEDORA_XFCE, &FEDORA_PLASMA_MOBILE];
@@ -347,11 +450,16 @@ static FEDORA_XFCE: PackageSet = PackageSet {
         "google-noto-sans-cjk-fonts",
         "google-noto-emoji-fonts",
         "python3-gobject",
+        // Fedora's xfce4 xinitrc execs dbus-run-session, which only this package ships.
+        "dbus-daemon",
+        // Fedora's base image has no awk, which Arch's `base` includes. The guest's own scripts use
+        // it (localdesktop-kde-look line 26 failed on every appearance sync without it).
+        "gawk",
         "xfce4-session",
         "xfce4-panel",
         "xfce4-settings",
         "xfce4-terminal",
-        "thunar",
+        "Thunar",
         "xfdesktop",
         "xfconf",
         "labwc",
@@ -368,14 +476,18 @@ static FEDORA_XFCE: PackageSet = PackageSet {
         "wl-clipboard",
         "vulkan-loader",
         "vulkan-tools",
+        // Software rendering needs Mesa's swrast driver, which Fedora ships separately;
+        // the bundled Turnip driver cannot load here yet, so this is the fallback path.
+        "mesa-dri-drivers",
     ],
     groups: &[],
     check: &[
+        "dbus-daemon",
         "xfce4-session",
         "xfce4-panel",
         "xfce4-settings",
         "xfce4-terminal",
-        "thunar",
+        "Thunar",
         "xfdesktop",
         "xfconf",
         "labwc",
@@ -388,6 +500,8 @@ static FEDORA_XFCE: PackageSet = PackageSet {
         "pipewire",
         "wl-clipboard",
     ],
+    // The foundation: Xfce is what everything else falls back to.
+    builds_on: None,
 };
 
 /// Fedora with Plasma Mobile. Fedora packages the mobile shell (plasma-mobile 6.x), so this is the
@@ -409,16 +523,23 @@ static FEDORA_PLASMA_MOBILE: PackageSet = PackageSet {
         "google-noto-sans-cjk-fonts",
         "google-noto-emoji-fonts",
         "python3-gobject",
+        // Fedora's xfce4 xinitrc execs dbus-run-session, which only this package ships.
+        "dbus-daemon",
         "pipewire",
         "pipewire-alsa",
         "pipewire-pulseaudio",
         "wl-clipboard",
         "vulkan-loader",
         "vulkan-tools",
+        // Software rendering needs Mesa's swrast driver, which Fedora ships separately;
+        // the bundled Turnip driver cannot load here yet, so this is the fallback path.
+        "mesa-dri-drivers",
         "firefox",
     ],
     groups: &[],
     check: &["plasma-mobile", "plasma-nano", "plasma-settings", "kwin", "qt6-qtwayland"],
+    // KWin dying must land on labwc and then Xfce, not on nothing.
+    builds_on: Some("xfce"),
 };
 
 /// Pairs with a name of their own. Everything not listed falls back to "<Base> + <Session>".
@@ -539,12 +660,54 @@ impl Platform {
 
     /// The command that installs everything this pair needs.
     pub fn install_command(&self) -> String {
-        self.base.packages.install(self.packages.install)
+        self.base.packages.install(&self.install_packages())
     }
 
     /// The command that succeeds only if this pair is installed already.
     pub fn check_command(&self) -> String {
-        self.base.packages.check(self.packages.check)
+        self.base.packages.check(&self.check_packages())
+    }
+
+    /// Every package this pair installs, the session it builds on first, without duplicates.
+    pub fn install_packages(&self) -> Vec<&'static str> {
+        self.collect(|set| set.install)
+    }
+
+    /// Everything that must be present for this pair to count as installed, including what it
+    /// falls back to: a Plasma Mobile install whose Xfce fallback is missing is not finished.
+    pub fn check_packages(&self) -> Vec<&'static str> {
+        self.collect(|set| set.check)
+    }
+
+    /// Walk `builds_on` to its foundation, then gather names from the bottom up.
+    ///
+    /// The chain is followed rather than assumed to be one link, and a set that points at itself
+    /// (or at a loop) stops the walk instead of hanging the install.
+    fn collect(
+        &self,
+        field: fn(&'static PackageSet) -> &'static [&'static str],
+    ) -> Vec<&'static str> {
+        let mut chain: Vec<&'static PackageSet> = Vec::new();
+        let mut current = Some(self.packages);
+        while let Some(set) = current {
+            if chain.iter().any(|seen| std::ptr::eq(*seen, set)) {
+                break;
+            }
+            chain.push(set);
+            current = set
+                .builds_on
+                .and_then(|session| package_set(set.base, session));
+        }
+
+        let mut names: Vec<&'static str> = Vec::new();
+        for set in chain.iter().rev() {
+            for name in field(set) {
+                if !names.contains(name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
     }
 
     /// `files/platform`, and `/etc/localdesktop/platform` in the guest: one line, two words.
@@ -574,7 +737,13 @@ pub fn parse_marker(text: &str) -> Option<Platform> {
 ///
 /// Hand-written rather than serialised so this module stays free of everything outside `std` and
 /// `scripts/test-core` can check it without a phone.
-pub fn catalogue_json() -> String {
+///
+/// `installed` is what is actually on the phone: `(base id, session id)` for each install, which
+/// only the Android side can know. It is published per base so the picker can show the desktop
+/// *that* install is running rather than the active one's — without it, choosing Fedora while Arch
+/// runs would offer Arch's desktop as Fedora's, and the two installs cannot hold different
+/// desktops as far as the UI is concerned.
+pub fn catalogue_json(installed: &[(&str, &str)]) -> String {
     let mut out = String::from("{\n");
     out.push_str(&format!(
         "  \"default\": {{ \"base\": \"{DEFAULT_BASE}\", \"session\": \"{DEFAULT_SESSION}\" }},\n"
@@ -593,6 +762,24 @@ pub fn catalogue_json() -> String {
         out.push_str(&format!("      \"steam\": {},\n", base.capabilities.steam));
         out.push_str(&format!("      \"updates\": {},\n", base.capabilities.guest_updates));
         out.push_str(&format!("      \"installed\": \"{}\",\n", escape(base.root_dir)));
+        // Whether this base has a rootfs on the phone, which is the filesystem's answer and not an
+        // inference from the desktop below. Fedora's root has no guest config yet, so its
+        // `runningSession` is empty while the install is perfectly real — a picker that reads
+        // installed-ness off the desktop would offer to set up an install that already exists, and
+        // put the delete-or-keep question behind it.
+        let present = installed.iter().any(|(base_id, _)| *base_id == base.id);
+        out.push_str(&format!("      \"present\": {present},\n"));
+        // Empty when this base has no install: the picker then falls back to the default desktop
+        // rather than claiming one.
+        let running = installed
+            .iter()
+            .find(|(base_id, _)| *base_id == base.id)
+            .map(|(_, session_id)| *session_id)
+            .unwrap_or("");
+        out.push_str(&format!(
+            "      \"runningSession\": \"{}\",\n",
+            escape(running)
+        ));
         out.push_str("      \"sessions\": [\n");
         let sessions = sessions_for(base.id);
         for (j, session) in sessions.iter().enumerate() {
@@ -642,7 +829,7 @@ fn escape(text: &str) -> String {
 /// "what runs on this platform", and so the progress the user sees counts only the stages that
 /// will actually run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Requires {
+pub enum AppliesTo {
     /// Every guest.
     AnyGuest,
     /// Only a guest whose packages this manages.
@@ -651,7 +838,7 @@ pub enum Requires {
     Session(&'static str),
 }
 
-impl Requires {
+impl AppliesTo {
     pub fn applies(self, platform: &Platform) -> bool {
         match self {
             Self::AnyGuest => true,
@@ -996,15 +1183,181 @@ mod tests {
     fn stage_requirements_follow_the_platform() {
         let xfce = arch_xfce();
         let mobile = resolve("arch", "plasma-mobile").unwrap();
-        assert!(Requires::AnyGuest.applies(&xfce));
-        assert!(Requires::Packages(PackageKind::Pacman).applies(&xfce));
-        assert!(!Requires::Packages(PackageKind::Apt).applies(&xfce));
-        assert!(Requires::Session("xfce").applies(&xfce));
-        assert!(!Requires::Session("xfce").applies(&mobile));
-        assert!(Requires::Session("plasma-mobile").applies(&mobile));
+        assert!(AppliesTo::AnyGuest.applies(&xfce));
+        assert!(AppliesTo::Packages(PackageKind::Pacman).applies(&xfce));
+        assert!(!AppliesTo::Packages(PackageKind::Apt).applies(&xfce));
+        assert!(AppliesTo::Session("xfce").applies(&xfce));
+        assert!(!AppliesTo::Session("xfce").applies(&mobile));
+        assert!(AppliesTo::Session("plasma-mobile").applies(&mobile));
+    }
+
+    /// Every pair has a launch command of its own, and no two sessions on a base share one — the
+    /// session is what the command selects, so a duplicate would start the wrong desktop.
+    ///
+    /// The companion invariant — that `config::CommandConfig`'s default launch command equals this
+    /// pair's — needs no test: `config::default_launch()` *is* `default_platform().launch_command()`
+    /// with the same constants, so `proot::launch` comparing against it is sound by construction.
+    /// (`config` cannot join this harness anyway: it needs serde and toml, and these modules are
+    /// deliberately `std`-only.)
+    #[test]
+    fn each_session_has_its_own_launch_command() {
+        for base in BASES {
+            let mut seen: Vec<String> = Vec::new();
+            for session in sessions_for(base.id) {
+                let pair = resolve(base.id, session.id).expect("an offered pair must resolve");
+                let command = pair.launch_command("/tmp", "unix:/tmp/pulse/native", "wayland-0");
+                assert!(
+                    !command.is_empty(),
+                    "{} + {} has no launch command",
+                    base.id,
+                    session.id
+                );
+                assert!(
+                    !seen.contains(&command),
+                    "{} + {} shares its launch command with another session",
+                    base.id,
+                    session.id
+                );
+                seen.push(command);
+            }
+        }
+    }
+
+    /// A phone with no usable GPU must still be offered something, or the gate turns a slow desktop
+    /// into no desktop at all. This is the invariant that makes refusing a session safe.
+    #[test]
+    fn every_base_offers_a_session_that_runs_without_a_gpu() {
+        let software_only = DeviceCapabilities { gpu: false };
+        for base in BASES {
+            let runnable: Vec<&str> = sessions_for(base.id)
+                .iter()
+                .filter(|session| session.runs_on(software_only))
+                .map(|session| session.id)
+                .collect();
+            assert!(
+                !runnable.is_empty(),
+                "{} offers nothing on a phone without a GPU",
+                base.id
+            );
+        }
+    }
+
+    /// The gate only ever removes choices, never invents them: anything runnable without a GPU is
+    /// runnable with one.
+    #[test]
+    fn a_gpu_never_takes_a_session_away() {
+        for session in SESSIONS {
+            if session.runs_on(DeviceCapabilities { gpu: false }) {
+                assert!(
+                    session.runs_on(DeviceCapabilities { gpu: true }),
+                    "{} runs without a GPU but not with one",
+                    session.id
+                );
+            }
+        }
+    }
+
+    /// Before a probe has run, nothing is filtered out — the probe runs before the session starts,
+    /// and refusing a session that would have worked is the worse mistake.
+    #[test]
+    fn an_unprobed_phone_is_offered_everything() {
+        for session in SESSIONS {
+            assert!(
+                session.runs_on(DeviceCapabilities::unknown()),
+                "{} is hidden on a phone that has not been probed yet",
+                session.id
+            );
+        }
+    }
+
+    /// A session that needs acceleration must name a foundation to fall back to, or a phone that
+    /// cannot run it has nowhere to land. `builds_on` is that foundation, and it is already how the
+    /// packages get installed.
+    #[test]
+    fn a_session_needing_a_gpu_has_a_foundation_to_fall_back_to() {
+        for set in PACKAGE_SETS {
+            let needs_gpu = session(set.session).expect("a package set names a real session");
+            if needs_gpu.needs.gpu == GpuNeed::Accelerated {
+                let foundation = set.builds_on.unwrap_or_else(|| {
+                    panic!("{} + {} needs a GPU but builds on nothing", set.base, set.session)
+                });
+                let fallback = session(foundation).expect("builds_on names a real session");
+                assert!(
+                    fallback.runs_on(DeviceCapabilities { gpu: false }),
+                    "{} + {} falls back to {}, which also needs a GPU",
+                    set.base,
+                    set.session,
+                    foundation
+                );
+            }
+        }
     }
 
     // --- Fedora, the second base ---
+
+    /// What the session launcher needs, stated as a test: `startplasmamobile-localdesktop` retries
+    /// through labwc and then execs `startxfce4-localdesktop`, so every Xfce package must be part
+    /// of a Plasma Mobile install on the same base. Satisfied on the phone only by the order things
+    /// were installed in, which a fresh install does not repeat.
+    #[test]
+    fn plasma_mobile_installs_what_it_falls_back_to() {
+        for base_id in ["arch", "fedora"] {
+            let mobile = resolve(base_id, "plasma-mobile")
+                .unwrap_or_else(|| panic!("{base_id} + plasma-mobile must exist"));
+            let xfce = package_set(base_id, "xfce")
+                .unwrap_or_else(|| panic!("{base_id} + xfce must exist"));
+
+            let installs = mobile.install_packages();
+            for name in xfce.install {
+                assert!(
+                    installs.contains(name),
+                    "{base_id} + plasma-mobile must install {name} for its Xfce fallback"
+                );
+            }
+
+            let checks = mobile.check_packages();
+            for name in xfce.check {
+                assert!(
+                    checks.contains(name),
+                    "{base_id} + plasma-mobile must verify {name} before calling itself installed"
+                );
+            }
+        }
+    }
+
+    /// The foundation's packages come first, and nothing is listed twice — a doubled name is
+    /// harmless to a package manager and noise in a 300-package command line.
+    #[test]
+    fn package_lists_are_ordered_and_free_of_duplicates() {
+        for (base_id, session_id) in [
+            ("arch", "xfce"),
+            ("arch", "plasma-mobile"),
+            ("fedora", "xfce"),
+            ("fedora", "plasma-mobile"),
+        ] {
+            let pair = resolve(base_id, session_id).expect("the pair must exist");
+            for list in [pair.install_packages(), pair.check_packages()] {
+                let mut seen: Vec<&str> = Vec::new();
+                for name in &list {
+                    assert!(
+                        !seen.contains(name),
+                        "{base_id} + {session_id} lists {name} twice"
+                    );
+                    seen.push(name);
+                }
+            }
+
+            if let Some(foundation) = pair.packages.builds_on {
+                let first = package_set(base_id, foundation).expect("the foundation must exist");
+                let installs = pair.install_packages();
+                assert_eq!(
+                    installs.first(),
+                    first.install.first(),
+                    "{base_id} + {session_id} must install its foundation first"
+                );
+            }
+        }
+    }
 
     #[test]
     fn fedora_resolves_with_its_own_package_manager_and_root() {
@@ -1012,10 +1365,17 @@ mod tests {
         assert_eq!(fedora.base.packages, PackageKind::Dnf);
         assert_eq!(fedora.base.root_dir, "roots/fedora");
         assert!(fedora.install_command().starts_with("stdbuf -oL dnf install -y"));
-        assert!(fedora.check_command().starts_with("rpm -q xfce4-session"));
+        // Queried with rpm, and it asks about the session itself. Not pinned to the first name in
+        // the list: the set gains packages (dbus-daemon did), and the order is not the contract.
+        let check = fedora.check_command();
+        assert!(check.starts_with("rpm -q "), "{check}");
+        assert!(check.contains("rpm -q xfce4-session"), "{check}");
+        // Without dbus-run-session Fedora's xinitrc exits and the desktop never appears, so the
+        // check must notice its absence rather than leaving it to the session log.
+        assert!(check.contains("rpm -q dbus-daemon"), "{check}");
         // A stage that repairs pacman's database must not run on it.
-        assert!(!Requires::Packages(PackageKind::Pacman).applies(&fedora));
-        assert!(Requires::Packages(PackageKind::Dnf).applies(&fedora));
+        assert!(!AppliesTo::Packages(PackageKind::Pacman).applies(&fedora));
+        assert!(AppliesTo::Packages(PackageKind::Dnf).applies(&fedora));
     }
 
     /// Every base added after Arch pins a checksum. Arch's is the one exception, because the app
@@ -1086,7 +1446,7 @@ mod tests {
     /// Steam is pacman-only until our gamescope exists as something else.
     #[test]
     fn the_catalogue_describes_every_base_and_pair() {
-        let json = catalogue_json();
+        let json = catalogue_json(&[]);
         // Every base and every offered pair must appear, or the picker cannot show it.
         for base in BASES {
             assert!(json.contains(&format!("\"id\": \"{}\"", base.id)), "{} missing", base.id);
@@ -1104,11 +1464,51 @@ mod tests {
         assert!(json.contains("\"label\": \"Pocket Penguin\""));
     }
 
+    /// Each install's own desktop is published per base, so the picker can show Fedora's while
+    /// Arch is the one running. Empty for a base with no install, never guessed.
+    #[test]
+    fn the_catalogue_publishes_each_installs_own_desktop() {
+        let json = catalogue_json(&[("fedora", "plasma-mobile")]);
+        assert!(
+            json.contains("\"runningSession\": \"plasma-mobile\""),
+            "the installed desktop must be published: {json}"
+        );
+        assert!(
+            json.contains("\"runningSession\": \"\""),
+            "a base with no install must publish nothing: {json}"
+        );
+
+        // And with nothing installed at all, no base may claim a desktop.
+        let empty = catalogue_json(&[]);
+        assert!(
+            !empty.contains("\"runningSession\": \"xfce\""),
+            "nothing is installed, so no desktop may be claimed: {empty}"
+        );
+    }
+
+    /// An install with no desktop on record is still an install. Fedora's root carries no guest
+    /// config, so this is the difference between the picker offering to *start* it and offering to
+    /// *set it up*, with a delete-or-keep question attached.
+    #[test]
+    fn an_install_is_present_even_when_its_desktop_is_unknown() {
+        let json = catalogue_json(&[("fedora", "")]);
+        assert!(json.contains("\"present\": true"), "{json}");
+        assert!(json.contains("\"present\": false"), "arch is not installed here: {json}");
+        assert!(
+            json.contains("\"runningSession\": \"\""),
+            "an unknown desktop stays unknown: {json}"
+        );
+
+        let none = catalogue_json(&[]);
+        assert!(!none.contains("\"present\": true"), "nothing is installed: {none}");
+    }
+
     /// Crude, but it catches a trailing comma or an unbalanced brace, which would leave the picker
     /// with nothing to show and no way to say why.
     #[test]
     fn the_catalogue_is_shaped_like_json() {
-        let json = catalogue_json();
+        // With an install present, so the extra field is covered by the shape check too.
+        let json = catalogue_json(&[("arch", "plasma-mobile")]);
         assert_eq!(json.matches('{').count(), json.matches('}').count(), "braces: {json}");
         assert_eq!(json.matches('[').count(), json.matches(']').count(), "brackets: {json}");
         assert_eq!(json.matches('"').count() % 2, 0, "unbalanced quote: {json}");

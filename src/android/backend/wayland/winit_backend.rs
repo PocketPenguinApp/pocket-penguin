@@ -397,6 +397,58 @@ fn native_window_size(window: *mut c_void) -> Option<(i32, i32)> {
     (size.0 > 0 && size.1 > 0).then_some(size)
 }
 
+/// `ANativeWindow_setFrameRateWithChangeStrategy` (API 31, in libnativewindow): asks Android to run
+/// the display at a rate this stack can actually hold, so the panel's own variable refresh follows
+/// the load instead of the guest missing every 120 Hz deadline.
+///
+/// `FIXED_SOURCE` says the content has one natural rate (as video does), which is what lets the
+/// platform pick a matching mode rather than treating the value as a hint. The seamless-only
+/// strategy is deliberate: a mode change that is not seamless shows as a visible blink, and this
+/// phone already had a black-frame flash to answer for.
+///
+/// Looked up at run time, so older Android versions simply keep the panel's default behaviour.
+fn set_frame_rate(window: *mut c_void, millihz: i32) -> bool {
+    type SetFrameRate = unsafe extern "C" fn(*mut c_void, f32, i8, i8) -> i32;
+    static FUNCTION: std::sync::OnceLock<Option<SetFrameRate>> = std::sync::OnceLock::new();
+    let function = FUNCTION.get_or_init(|| unsafe {
+        let library = libc::dlopen(c"libnativewindow.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD);
+        let library = if library.is_null() {
+            libc::dlopen(c"libnativewindow.so".as_ptr(), libc::RTLD_NOW)
+        } else {
+            library
+        };
+        if library.is_null() {
+            log::warn!("libnativewindow.so not found: the panel keeps its own refresh rate");
+            return None;
+        }
+        let symbol = libc::dlsym(library, c"ANativeWindow_setFrameRateWithChangeStrategy".as_ptr());
+        if symbol.is_null() {
+            log::warn!("ANativeWindow_setFrameRateWithChangeStrategy not found: no adaptive refresh");
+            return None;
+        }
+        Some(std::mem::transmute::<*mut c_void, SetFrameRate>(symbol))
+    });
+    let Some(function) = function else {
+        return false;
+    };
+
+    const COMPATIBILITY_FIXED_SOURCE: i8 = 1;
+    const CHANGE_ONLY_IF_SEAMLESS: i8 = 0;
+    // SAFETY: `window` is the live ANativeWindow this backend draws into.
+    let result = unsafe {
+        function(
+            window,
+            millihz as f32 / 1000.0,
+            COMPATIBILITY_FIXED_SOURCE,
+            CHANGE_ONLY_IF_SEAMLESS,
+        )
+    };
+    if result != 0 {
+        log::warn!("ANativeWindow_setFrameRateWithChangeStrategy failed: {result}");
+    }
+    result == 0
+}
+
 /// `ANativeWindow_setBuffersDataSpace` (API 28, in libnativewindow): the color space of the
 /// buffers queued to a window from now on. Looked up at run time, so older Android versions
 /// just keep untagged (sRGB) buffers.
@@ -433,6 +485,21 @@ struct ExternalTarget {
 }
 
 impl WinitGraphicsBackend<GlesRenderer> {
+    /// Asks Android to run the panel at `millihz`, so its variable refresh follows what this stack
+    /// can produce. Only the phone's own window is asked: an external display has its own rate, and
+    /// nothing has been measured about pacing one.
+    pub fn request_frame_rate(&self, millihz: i32) -> bool {
+        if self.external.is_some() {
+            return false;
+        }
+        match self.window.window_handle().map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::AndroidNdk(handle)) => {
+                set_frame_rate(handle.a_native_window.as_ptr(), millihz)
+            }
+            _ => false,
+        }
+    }
+
     /// Draw to `surface` from now on, until `detach_external`.
     pub fn attach_external(&mut self, surface: Arc<ExternalSurface>) -> Result<(), String> {
         // A native window takes one EGL surface at a time.
@@ -682,6 +749,20 @@ where
     pub fn window_size(&self) -> Size<i32, Physical> {
         let (w, h): (i32, i32) = self.window.inner_size().into();
         (w, h).into()
+    }
+
+    /// What the NDK says the window is, for comparison with winit's `inner_size`.
+    ///
+    /// These disagreed on the test phone — winit reported 2773x1271 while SurfaceFlinger showed
+    /// the layer as 2772x1272 — and the mode advertised to the guest follows winit, so the guest
+    /// was told to render a pixel wider and a pixel shorter than the window it is filling.
+    pub fn ndk_window_size(&self) -> Option<(i32, i32)> {
+        match self.window.window_handle().map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::AndroidNdk(handle)) => {
+                native_window_size(handle.a_native_window.as_ptr())
+            }
+            _ => None,
+        }
     }
 
     /// The external monitor being drawn to, if any.

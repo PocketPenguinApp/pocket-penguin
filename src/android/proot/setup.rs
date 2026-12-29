@@ -20,7 +20,8 @@ use crate::{
         },
         guest_tidy,
         packages::PackageKind,
-        platform::{self, Requires},
+        platform::{self, AppliesTo},
+        tree,
     },
 };
 use pathdiff::diff_paths;
@@ -95,6 +96,28 @@ fn setup_arch_fs(options: &SetupOptions) -> StageOutput {
     let rootfs_url = base.rootfs_url;
     let base_name = base.name;
 
+    // Every later stage writes into this tree from the host side — Firefox's profile, the bwrap
+    // shim, the session launcher, the overlay — as the uid that owns it. A directory the
+    // distribution ships without its owner-write bit refuses those writes (Fedora ships sixteen,
+    // `/root` and `/usr/bin` among them), which panicked the Firefox stage on the first Fedora
+    // start. Relax them once per install, stamped on the host side so the tree is not re-walked at
+    // every start and so the guest keeps no stray marker of ours.
+    let writable_stamp = context.data_dir.join(format!(".writable-{}", base.id));
+    if fs_root.exists() && !writable_stamp.exists() {
+        match tree::permit_owner_writes(fs_root) {
+            Ok(changed) => {
+                if changed > 0 {
+                    log::info!("Made {changed} guest directories writable by the app");
+                }
+                if let Err(error) = fs::write(&writable_stamp, base.id) {
+                    log::warn!("Could not record the writable stamp: {error}");
+                }
+            }
+            // Worth a line, not a stop: the stage that needs a directory will say which one.
+            Err(error) => log::warn!("Could not relax the guest's directory modes: {error}"),
+        }
+    }
+
     // Only run if the fs_root is missing or empty
     // TODO: Setup integration test to make sure on clean install, the fs_root is either non existent or empty
     let need_setup = fs_root.read_dir().map_or(true, |mut d| d.next().is_none());
@@ -114,7 +137,7 @@ fn setup_arch_fs(options: &SetupOptions) -> StageOutput {
 
                     let total_size = response.content_length().unwrap_or(0);
                     let mut file = File::create(&temp_file)
-                        .expect("Failed to create temp file for Arch Linux FS");
+                        .expect("Failed to create the temporary file for the Linux filesystem");
 
                     let mut downloaded = 0u64;
                     let mut buffer = [0u8; 8192];
@@ -138,8 +161,8 @@ fn setup_arch_fs(options: &SetupOptions) -> StageOutput {
                                 let total_mb = total_size as f64 / 1024.0 / 1024.0;
                                 mpsc_sender
                                     .send(SetupMessage::Progress(format!(
-                                        "Downloading Arch Linux FS... {}% ({:.2} MB / {:.2} MB)",
-                                        percent, downloaded_mb, total_mb
+                                        "Downloading {}... {}% ({:.2} MB / {:.2} MB)",
+                                        base_name, percent, downloaded_mb, total_mb
                                     )))
                                     .unwrap_or(());
                                 last_percent = percent;
@@ -150,28 +173,42 @@ fn setup_arch_fs(options: &SetupOptions) -> StageOutput {
 
                 mpsc_sender
                     .send(SetupMessage::Progress(
-                        "Extracting Arch Linux FS...".to_string(),
+                        "Extracting the Linux filesystem...".to_string(),
                     ))
                     .expect("Failed to send log message");
 
-                // Ensure the extracted directory is clean
-                let _ = fs::remove_dir_all(&extracted_dir);
+                // Ensure the extracted directory is clean. `remove_dir_all` is not enough:
+                // a distribution ships directories without write permission (Fedora has sixteen),
+                // and the entries inside one of those cannot be unlinked, so the removal fails part
+                // way and the extract that follows hits EEXIST on the first symlink it meets.
+                if let Err(e) = tree::remove_tree(&extracted_dir) {
+                    // Extracting into a dirty tree fails identically every time, so say so instead
+                    // of looping on it.
+                    mpsc_sender
+                        .send(SetupMessage::Error(format!(
+                            "Could not clear {}: {}",
+                            extracted_dir.display(),
+                            e
+                        )))
+                        .unwrap_or(());
+                    return;
+                }
 
                 // Extract tar file directly to the final destination
                 let tar_file =
-                    File::open(&temp_file).expect("Failed to open downloaded Arch Linux FS file");
+                    File::open(&temp_file).expect("Failed to open the downloaded Linux filesystem");
                 let tar = XzDecoder::new(tar_file);
                 let mut archive = Archive::new(tar);
 
                 // Try to extract, if it fails, remove temp file and restart download
                 if let Err(e) = archive.unpack(context.data_dir.clone()) {
                     // Clean up the failed extraction
-                    let _ = fs::remove_dir_all(&extracted_dir);
+                    let _ = tree::remove_tree(&extracted_dir);
                     let _ = fs::remove_file(&temp_file);
 
                     mpsc_sender
                         .send(SetupMessage::Error(format!(
-                            "Failed to extract Arch Linux FS: {}. Restarting download...",
+                            "Failed to extract the Linux filesystem: {}. Restarting download...",
                             e
                         )))
                         .unwrap_or(());
@@ -184,7 +221,14 @@ fn setup_arch_fs(options: &SetupOptions) -> StageOutput {
                 break;
             }
 
-            // Move the extracted files to the final destination
+            // Move the extracted files to the final destination. Create the parent first: Arch's
+            // root is `files/arch`, whose parent always exists, but every base added since lives at
+            // `roots/<id>` and nothing else creates `roots/`. Without this the extract succeeds and
+            // the rename fails with ENOENT, which is what happened on the first Fedora install.
+            if let Some(parent) = fs_root.parent() {
+                fs::create_dir_all(parent)
+                    .expect("Failed to create the parent directory of the guest root");
+            }
             fs::rename(&extracted_dir, fs_root)
                 .expect("Failed to rename extracted files to final destination");
 
@@ -336,6 +380,27 @@ fn install_dependencies(options: &SetupOptions) -> StageOutput {
         launch: _,
     } = context.local_config.command;
 
+    // The registry knows which package manager this base has; the config does not. Its `check` and
+    // `install` are compiled-in pacman defaults, so a Fedora install would run `pacman -Syu` inside
+    // Fedora and fail. A user who has written their own commands into the guest's
+    // `localdesktop.toml` still wins, which is why this compares against the defaults rather than
+    // ignoring the config outright. For Arch the two are identical by invariant test
+    // (`xfce_install_command_is_unchanged`), so nothing changes there.
+    let defaults = crate::core::config::CommandConfig::default();
+    let platform = context.platform;
+    let check = if check == defaults.check {
+        platform.check_command()
+    } else {
+        check
+    };
+    let install = if install == defaults.install {
+        platform.install_command()
+    } else {
+        install
+    };
+
+    // The closure takes `check`; the error message needs it too, so keep a copy.
+    let queried = check.clone();
     let installed = move || {
         GuestProcess {
             command: check.clone(),
@@ -378,7 +443,7 @@ fn install_dependencies(options: &SetupOptions) -> StageOutput {
                 );
             }
             let sender = mpsc_sender.clone();
-            GuestProcess {
+            let install_result = GuestProcess {
                 command: install.clone(),
                 user: None,
                 log: Some(Arc::new(move |it| {
@@ -388,6 +453,7 @@ fn install_dependencies(options: &SetupOptions) -> StageOutput {
                 })),
             }
             .run();
+            let last_install_succeeded = install_result.status.success();
 
             if installed() {
                 return;
@@ -400,10 +466,24 @@ fn install_dependencies(options: &SetupOptions) -> StageOutput {
                 .expect("Failed to send dependency install progress");
 
             if attempt == MAX_INSTALL_ATTEMPTS {
-                let error_message = format!(
-                    "Failed to install desktop dependencies after {} attempts. Please check your net connection and try restarting the app.",
-                    MAX_INSTALL_ATTEMPTS
-                );
+                // Two very different failures end up here, and blaming the network for both sends
+                // whoever reads it to the wrong place. If the package manager exited cleanly and
+                // the check still fails, the packages are installed and the check is wrong — a
+                // name the package manager accepts but the query does not, such as Fedora's
+                // `Thunar` against `rpm -q thunar`.
+                let error_message = if last_install_succeeded {
+                    format!(
+                        "The desktop packages installed, but this platform's check command still \
+                         reports them missing after {} attempts, so one of the names it queries is \
+                         wrong: {}",
+                        MAX_INSTALL_ATTEMPTS, queried
+                    )
+                } else {
+                    format!(
+                        "Failed to install desktop dependencies after {} attempts. Please check your net connection and try restarting the app.",
+                        MAX_INSTALL_ATTEMPTS
+                    )
+                };
                 mpsc_sender
                     .send(SetupMessage::Error(error_message.clone()))
                     .unwrap_or(());
@@ -1689,30 +1769,30 @@ pub fn setup(android_app: AndroidApp) -> PolarBearBackend {
     };
 
     // Which stages this platform runs. A stage that touches one package manager's own files says
-    // so here (`Requires`), so it simply isn't in the list on a base that has no such files, and
+    // so here (`AppliesTo`), so it simply isn't in the list on a base that has no such files, and
     // the progress the user sees counts only what will actually run.
     //
     // setup_xfce_wayland is deliberately *not* limited to the Xfce session: the Plasma Mobile
     // script falls back to Xfce when KWin dies within 30 s, so those files have to exist whichever
     // session is chosen (see startplasmamobile-localdesktop).
     let platform = get_application_context().platform;
-    let all: Vec<(&'static str, Requires, SetupStage)> = vec![
-        ("previous install", Requires::AnyGuest, Box::new(remove_previous_install)), // Step 0. Delete a rootfs a switch set aside
-        ("guest filesystem", Requires::AnyGuest, Box::new(setup_arch_fs)), // Step 1. Extract the rootfs
-        ("tidy guest files", Requires::Packages(PackageKind::Pacman), Box::new(tidy_guest_files)), // Step 1b. PRoot meta files and empty pacman entries
-        ("linux system data", Requires::AnyGuest, Box::new(simulate_linux_sysdata_stage)), // Step 2. Simulate Linux system data
-        ("desktop packages", Requires::AnyGuest, Box::new(install_dependencies)), // Step 3. Install dependencies
-        ("machine id", Requires::AnyGuest, Box::new(setup_machine_id)), // Step 4. Seed /etc/machine-id for D-Bus clients
-        ("pipewire package hold", Requires::Packages(PackageKind::Pacman), Box::new(setup_pipewire_package_lock)), // Step 5. Remove the old PipeWire hold, so a full upgrade works
-        ("account files", Requires::Packages(PackageKind::Pacman), Box::new(setup_account_files)), // Step 6. libalpm hook keeping /etc/passwd and /etc/group readable
-        ("firefox config", Requires::AnyGuest, Box::new(setup_firefox_config)), // Step 7. Setup Firefox config
-        ("bwrap shim", Requires::AnyGuest, Box::new(setup_fake_bwrap)), // Step 8. Android has no user namespaces
-        ("chromium sandbox", Requires::AnyGuest, Box::new(setup_chromium_no_sandbox)), // Step 9. Launchable without a terminal
-        ("onboard signal fix", Requires::AnyGuest, Box::new(setup_onboard_signal_fix)), // Step 10. Survive proot fstat/signal.set_wakeup_fd failure
-        ("xfce session", Requires::AnyGuest, Box::new(setup_xfce_wayland)), // Step 11. Xfce Wayland launch and HiDPI scaling, also Plasma Mobile's fallback
-        ("xkb symlink", Requires::AnyGuest, Box::new(fix_xkb_symlink)), // Step 12. Fix xkb symlink
-        ("guest overlay", Requires::AnyGuest, Box::new(setup_guest_overlay)), // Step 13. Shipped guest files, DNS, and the Linux parts
-        ("platform marker", Requires::AnyGuest, Box::new(record_platform)), // Step 14. Record what is installed
+    let all: Vec<(&'static str, AppliesTo, SetupStage)> = vec![
+        ("previous install", AppliesTo::AnyGuest, Box::new(remove_previous_install)), // Step 0. Delete a rootfs a switch set aside
+        ("guest filesystem", AppliesTo::AnyGuest, Box::new(setup_arch_fs)), // Step 1. Extract the rootfs
+        ("tidy guest files", AppliesTo::Packages(PackageKind::Pacman), Box::new(tidy_guest_files)), // Step 1b. PRoot meta files and empty pacman entries
+        ("linux system data", AppliesTo::AnyGuest, Box::new(simulate_linux_sysdata_stage)), // Step 2. Simulate Linux system data
+        ("desktop packages", AppliesTo::AnyGuest, Box::new(install_dependencies)), // Step 3. Install dependencies
+        ("machine id", AppliesTo::AnyGuest, Box::new(setup_machine_id)), // Step 4. Seed /etc/machine-id for D-Bus clients
+        ("pipewire package hold", AppliesTo::Packages(PackageKind::Pacman), Box::new(setup_pipewire_package_lock)), // Step 5. Remove the old PipeWire hold, so a full upgrade works
+        ("account files", AppliesTo::Packages(PackageKind::Pacman), Box::new(setup_account_files)), // Step 6. libalpm hook keeping /etc/passwd and /etc/group readable
+        ("firefox config", AppliesTo::AnyGuest, Box::new(setup_firefox_config)), // Step 7. Setup Firefox config
+        ("bwrap shim", AppliesTo::AnyGuest, Box::new(setup_fake_bwrap)), // Step 8. Android has no user namespaces
+        ("chromium sandbox", AppliesTo::AnyGuest, Box::new(setup_chromium_no_sandbox)), // Step 9. Launchable without a terminal
+        ("onboard signal fix", AppliesTo::AnyGuest, Box::new(setup_onboard_signal_fix)), // Step 10. Survive proot fstat/signal.set_wakeup_fd failure
+        ("xfce session", AppliesTo::AnyGuest, Box::new(setup_xfce_wayland)), // Step 11. Xfce Wayland launch and HiDPI scaling, also Plasma Mobile's fallback
+        ("xkb symlink", AppliesTo::AnyGuest, Box::new(fix_xkb_symlink)), // Step 12. Fix xkb symlink
+        ("guest overlay", AppliesTo::AnyGuest, Box::new(setup_guest_overlay)), // Step 13. Shipped guest files, DNS, and the Linux parts
+        ("platform marker", AppliesTo::AnyGuest, Box::new(record_platform)), // Step 14. Record what is installed
     ];
     let mut names = Vec::new();
     let mut stages: Vec<SetupStage> = Vec::new();

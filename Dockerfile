@@ -34,6 +34,24 @@ RUN cargo install --locked --no-default-features --path patches/xbuild/xbuild
 # Copy the Rust project files into the container
 COPY . /app
 
+# The Android half of the vendor-driver Vulkan bridge (external/MaliBridge): the server the guest's
+# ICD forwards Vulkan calls to, which is the only way to reach this phone's own Adreno 850 driver —
+# no released Mesa has a device entry for it (chip_id 44051431, gpu_id 6870), so Turnip answers
+# VK_ERROR_INCOMPATIBLE_DRIVER and the desktop is stuck on llvmpipe (2026-12-28).
+#
+# Built but kept OUT of the APK by default. manifest.yaml's `runtime_libs: assets/libs` would make
+# xbuild package anything copied there, and F-Droid's recipe does not initialise submodules, so its
+# build of the same commit would lack these two libraries and the reproducible-build comparison in
+# docs/releasing.md would fail. They are exported beside the APK instead; VKBRIDGE_IN_APK=1 is for a
+# test build, and the step is skipped entirely when the submodule is not checked out.
+ARG VKBRIDGE_IN_APK=0
+RUN if [ -f external/MaliBridge/scripts/build-server-android.sh ]; then \
+        scripts/build-vkbridge-server /out/vkbridge \
+        && if [ "$VKBRIDGE_IN_APK" = 1 ]; then \
+            cp /out/vkbridge/arm64-v8a/libvkbridge_server.so /out/vkbridge/arm64-v8a/libvkbridge_jni.so \
+                assets/libs/arm64-v8a/; fi; \
+    else echo 'external/MaliBridge is not checked out: the Vulkan bridge server is not built'; fi
+
 # Persistent debug signing key, so rebuilt APKs can upgrade an installed one
 COPY .signing/debug.keystore /root/.android/debug.keystore
 
