@@ -95,6 +95,8 @@ fn setup_arch_fs(options: &SetupOptions) -> StageOutput {
     let mpsc_sender = options.mpsc_sender.clone();
     let rootfs_url = base.rootfs_url;
     let base_name = base.name;
+    // Moved into the extract thread, which records the stamp once the tree is in place.
+    let base_id = base.id;
 
     // Every later stage writes into this tree from the host side — Firefox's profile, the bwrap
     // shim, the session launcher, the overlay — as the uid that owns it. A directory the
@@ -102,6 +104,11 @@ fn setup_arch_fs(options: &SetupOptions) -> StageOutput {
     // `/root` and `/usr/bin` among them), which panicked the Firefox stage on the first Fedora
     // start. Relax them once per install, stamped on the host side so the tree is not re-walked at
     // every start and so the guest keeps no stray marker of ours.
+    //
+    // This repairs an install that is already on the phone. A *fresh* install has no tree yet when
+    // this runs, so the same repair is applied again inside the extract thread below, right after
+    // the rename puts the tree in place — without that, the first start of a new base installs
+    // every package and then dies on the first host-side write.
     let writable_stamp = context.data_dir.join(format!(".writable-{}", base.id));
     if fs_root.exists() && !writable_stamp.exists() {
         match tree::permit_owner_writes(fs_root) {
@@ -231,6 +238,26 @@ fn setup_arch_fs(options: &SetupOptions) -> StageOutput {
             }
             fs::rename(&extracted_dir, fs_root)
                 .expect("Failed to rename extracted files to final destination");
+
+            // Now that the tree exists, relax the directory modes the distribution shipped. This
+            // has to happen here rather than at the top of the stage: on a fresh install the rootfs
+            // does not exist when the stage begins, so a check there is skipped entirely and every
+            // later host-side write still meets a read-only directory. That is exactly how the
+            // first Fedora install died — dnf reported `Complete!` and the Firefox stage then
+            // panicked with PermissionDenied on `/usr/lib/firefox`, because Fedora ships
+            // /usr/bin, /usr/lib, /usr/lib64 and /root as 0555 where Arch ships 0755.
+            match tree::permit_owner_writes(fs_root) {
+                Ok(changed) => {
+                    if changed > 0 {
+                        log::info!("Made {changed} guest directories writable by the app");
+                    }
+                    if let Err(error) = fs::write(&writable_stamp, base_id) {
+                        log::warn!("Could not record the writable stamp: {error}");
+                    }
+                }
+                // Worth a line, not a stop: the stage that needs a directory will say which one.
+                Err(error) => log::warn!("Could not relax the guest's directory modes: {error}"),
+            }
 
             // Clean up the temporary file
             fs::remove_file(&temp_file).expect("Failed to remove temporary file");
@@ -559,6 +586,26 @@ fn setup_account_files(_: &SetupOptions) -> StageOutput {
     .run();
     log::info!("Installed the account files pacman hook");
     None
+}
+
+/// Whether to forward real `wl_touch` events instead of emulating a mouse.
+///
+/// The session decides, because this is a property of the desktop rather than of the phone: KDE
+/// Plasma Mobile drags, flicks and handles edge swipes itself and needs real touches, while Xfce
+/// expects a pointer. `Session::native_touch` in the registry holds that, and it is the authority
+/// here — reading only the config meant a base whose root has no `localdesktop.toml` (every root a
+/// platform switch creates) silently fell back to mouse emulation, which presents as an app drawer
+/// that will not open and gestures that do nothing. Arch escaped it only because its config has
+/// been carrying `[input] native_touch = true` by hand since before the registry existed.
+///
+/// An explicit setting still wins, in either the app's settings or the guest's own config: a value
+/// that differs from the built-in default was put there by someone on purpose.
+fn native_touch() -> bool {
+    let configured = get_application_context().local_config.input.native_touch;
+    if configured != crate::core::config::InputConfig::default().native_touch {
+        return configured;
+    }
+    get_application_context().platform.session.native_touch
 }
 
 fn setup_firefox_config(_: &SetupOptions) -> StageOutput {
@@ -1894,7 +1941,7 @@ pub fn setup(android_app: AndroidApp) -> PolarBearBackend {
             touch_slop_px: touch_slop_px(&android_app),
             long_press_timeout_ms: long_press_timeout_ms(&android_app),
             pointer_pressed: false,
-            native_touch: get_application_context().local_config.input.native_touch,
+            native_touch: native_touch(),
             gamepad: crate::android::backend::wayland::Gamepad::new(),
             watcher: None,
             frame_clock: None,

@@ -2,7 +2,6 @@ package io.github.localdesktop;
 
 import android.app.Activity;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -11,7 +10,6 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.ImageView;
@@ -40,6 +38,15 @@ import java.util.List;
  * <p>It appears only when two or more installs exist. With one install — which is every user until
  * they add a second — the app starts exactly as it always has and this class is never constructed.
  *
+ * <p><b>Two steps, distribution first.</b> A flat list of pairs reads badly as soon as a
+ * distribution offers more than one desktop: the rows repeat the distribution's name, and an
+ * edition name like "Arch Linux ARM" hides which desktop it would start, so the user cannot see
+ * the thing they are choosing — the first phone to hold two installs showed "Arch Linux ARM" and
+ * "Fedora + KDE Plasma Mobile" side by side, which names the desktop on one row and not the other.
+ * Step one asks which Linux, step two asks which desktop on it. The desktop step is also where a
+ * desktop is *changed*, which is why it lists every desktop the base can run rather than only the
+ * one it last started.
+ *
  * <p>The choice is written to {@code files/switch-request} as a "keep" request, so the ordinary
  * switch path carries it out: nothing here deletes anything, and nothing here needs to know how an
  * install is activated.
@@ -51,13 +58,20 @@ public final class BootChoiceActivity extends Activity {
     /** Set when the user ticks "start this one from now on"; read before the menu is shown. */
     static final String SKIP = "boot_choice_skip";
 
-    /** One installed platform, as the menu shows it. */
-    private static final class Entry {
-        String baseId = "";
+    /** One desktop a base can run. */
+    private static final class Desk {
         String sessionId = "";
         String name = "";
-        String label = "";
+        /** The desktop this install last started, so the menu can say so instead of guessing. */
+        boolean running;
+    }
+
+    /** One installed distribution, with every desktop it can run. */
+    private static final class Install {
+        String baseId = "";
+        String name = "";
         boolean active;
+        final List<Desk> desks = new ArrayList<>();
     }
 
     private boolean remember;
@@ -65,38 +79,52 @@ public final class BootChoiceActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        List<Entry> entries = installed(this);
-        if (entries.size() < 2) {
+        List<Install> installs = installed(this);
+        if (installs.size() < 2) {
             // Nothing to choose between: never show a menu with one option on it.
             finish();
             return;
         }
-        setContentView(build(entries));
+        showDistributions(installs);
     }
 
-    private View build(List<Entry> entries) {
-        ScrollView scroller = new ScrollView(this);
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        int pad = Section.dp(this, 20);
-        page.setPadding(pad, pad, pad, pad);
-        scroller.addView(page);
+    /** Step one: which Linux. */
+    private void showDistributions(final List<Install> installs) {
+        LinearLayout page = page();
+        page.addView(heading("Select a Linux Distro"));
+        page.addView(note("Each one is installed separately on this phone. Only one runs at a time;"
+                + " the other is left exactly as you left it."));
+        for (final Install install : installs) {
+            page.addView(row(install.name, install.active ? "Started last time" : "Installed",
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View view) {
+                            showDesktops(install);
+                        }
+                    }));
+        }
+        setContentView(scrolled(page));
+    }
 
-        TextView heading = new TextView(this);
-        heading.setText("Which Linux do you want to start?");
-        heading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        heading.setPadding(0, Section.dp(this, 8), 0, Section.dp(this, 4));
-        page.addView(heading);
-
-        TextView note = new TextView(this);
-        note.setText("Both are installed on this phone. Only one runs at a time; the other is left"
-                + " exactly as you left it.");
-        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        note.setPadding(0, 0, 0, Section.dp(this, 16));
-        page.addView(note);
-
-        for (final Entry entry : entries) {
-            page.addView(row(entry));
+    /**
+     * Step two: which desktop on the chosen Linux. Every desktop the base can run is listed, not
+     * only the installed one — picking another is how a desktop is changed, and the switch path
+     * installs what that desktop needs.
+     */
+    private void showDesktops(final Install install) {
+        LinearLayout page = page();
+        page.addView(heading("Select a Desktop Environment"));
+        page.addView(note("On " + install.name + ". The one it used last is marked. Choosing another"
+                + " changes this install's desktop, and may need to download packages the first"
+                + " time."));
+        for (final Desk desk : install.desks) {
+            page.addView(row(desk.name, desk.running ? "Used last time" : "Switches to this desktop",
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View view) {
+                            choose(install.baseId, desk.sessionId);
+                        }
+                    }));
         }
 
         final CheckBox skip = new CheckBox(this);
@@ -118,11 +146,50 @@ public final class BootChoiceActivity extends Activity {
         hint.setPadding(Section.dp(this, 8), Section.dp(this, 4), 0, 0);
         page.addView(hint);
 
+        // A way back that does not depend on the system back gesture, which is easy to miss on a
+        // phone held one-handed and is not visible at all while the desktop is fullscreen.
+        page.addView(row("Select a different Linux Distro", "Back to the list",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View view) {
+                        showDistributions(installed(BootChoiceActivity.this));
+                    }
+                }));
+        setContentView(scrolled(page));
+    }
+
+    private LinearLayout page() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        int pad = Section.dp(this, 20);
+        page.setPadding(pad, pad, pad, pad);
+        return page;
+    }
+
+    private ScrollView scrolled(View page) {
+        ScrollView scroller = new ScrollView(this);
+        scroller.addView(page);
         return scroller;
     }
 
-    /** One tappable install: big enough for a thumb, name first, detail under it. */
-    private View row(final Entry entry) {
+    private TextView heading(String text) {
+        TextView heading = new TextView(this);
+        heading.setText(text);
+        heading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        heading.setPadding(0, Section.dp(this, 8), 0, Section.dp(this, 4));
+        return heading;
+    }
+
+    private TextView note(String text) {
+        TextView note = new TextView(this);
+        note.setText(text);
+        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        note.setPadding(0, 0, 0, Section.dp(this, 16));
+        return note;
+    }
+
+    /** One tappable choice: big enough for a thumb, name first, detail under it. */
+    private View row(String title, String detail, View.OnClickListener onClick) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -154,22 +221,17 @@ public final class BootChoiceActivity extends Activity {
         row.addView(text);
 
         TextView name = new TextView(this);
-        name.setText(entry.label.isEmpty() ? entry.name : entry.label);
+        name.setText(title);
         name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         text.addView(name);
 
-        TextView detail = new TextView(this);
-        detail.setText(entry.active ? "Started last time" : "Installed");
-        detail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        text.addView(detail);
+        TextView under = new TextView(this);
+        under.setText(detail);
+        under.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        text.addView(under);
 
         row.setClickable(true);
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                choose(entry);
-            }
-        });
+        row.setOnClickListener(onClick);
         return row;
     }
 
@@ -178,11 +240,11 @@ public final class BootChoiceActivity extends Activity {
      * on it at the start that follows, which is the same path the settings use — this screen has no
      * privileges of its own and can delete nothing.
      */
-    private void choose(Entry entry) {
+    private void choose(String baseId, String sessionId) {
         File target = new File(getFilesDir(), REQUEST);
         File temporary = new File(getFilesDir(), REQUEST + ".tmp");
         try (FileOutputStream out = new FileOutputStream(temporary)) {
-            out.write((entry.baseId + " " + entry.sessionId + " keep\n").getBytes("UTF-8"));
+            out.write((baseId + " " + sessionId + " keep\n").getBytes("UTF-8"));
             out.getFD().sync();
         } catch (IOException error) {
             Log.w(TAG, "Could not write " + REQUEST + ": " + error);
@@ -216,9 +278,10 @@ public final class BootChoiceActivity extends Activity {
      * there. A rootfs is "there" when its {@code usr} directory is, the same test the Rust side
      * uses — PRoot's link2symlink store makes anything else unreliable from outside the guest.
      */
-    private static List<Entry> installed(Context context) {
-        List<Entry> found = new ArrayList<>();
+    private static List<Install> installed(Context context) {
+        List<Install> found = new ArrayList<>();
         String activeBase = GuestFiles.base(context);
+        String activeSession = GuestFiles.session(context);
         File catalogue = new File(context.getFilesDir(), CATALOGUE);
         try (FileInputStream in = new FileInputStream(catalogue)) {
             byte[] bytes = new byte[(int) Math.min(catalogue.length(), 1 << 20)];
@@ -231,27 +294,27 @@ public final class BootChoiceActivity extends Activity {
                 if (!new File(rootfs, "usr").isDirectory()) {
                     continue;
                 }
-                Entry entry = new Entry();
-                entry.baseId = base.getString("id");
-                entry.name = base.getString("name");
-                entry.active = entry.baseId.equals(activeBase);
-                // The desktop this install last used, when the marker names one; otherwise the
-                // first the catalogue offers for it.
-                String session = entry.active ? GuestFiles.session(context) : "";
+                Install install = new Install();
+                install.baseId = base.getString("id");
+                install.name = base.getString("name");
+                install.active = install.baseId.equals(activeBase);
+                // What this install last started. The marker is the authority for the active one;
+                // for the others the catalogue carries what the app recorded, and an empty answer
+                // simply leaves no row marked rather than marking the wrong one.
+                String running = install.active
+                        ? activeSession
+                        : base.optString("runningSession", "");
                 JSONArray sessions = base.getJSONArray("sessions");
                 for (int j = 0; j < sessions.length(); j++) {
                     JSONObject candidate = sessions.getJSONObject(j);
-                    boolean matches = session.isEmpty()
-                            ? j == 0
-                            : session.equals(candidate.getString("id"));
-                    if (matches) {
-                        entry.sessionId = candidate.getString("id");
-                        entry.label = candidate.optString("label", entry.name);
-                        break;
-                    }
+                    Desk desk = new Desk();
+                    desk.sessionId = candidate.getString("id");
+                    desk.name = candidate.getString("name");
+                    desk.running = desk.sessionId.equals(running);
+                    install.desks.add(desk);
                 }
-                if (!entry.sessionId.isEmpty()) {
-                    found.add(entry);
+                if (!install.desks.isEmpty()) {
+                    found.add(install);
                 }
             }
         } catch (IOException | RuntimeException | org.json.JSONException error) {

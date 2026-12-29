@@ -315,7 +315,7 @@ const XFCE: Session = Session {
 
 const PLASMA_MOBILE: Session = Session {
     id: "plasma-mobile",
-    name: "Plasma Mobile",
+    name: "KDE Plasma Mobile",
     hosting: Hosting::Nested,
     native_touch: true,
     appearance: "plasma",
@@ -515,10 +515,25 @@ static FEDORA_PLASMA_MOBILE: PackageSet = PackageSet {
         "plasma-settings",
         "plasma-workspace",
         "kwin",
+        // The KDE platform theme the session asks for with QT_QPA_PLATFORMTHEME=kde. Without it Qt
+        // falls back to its own theming, which is how Arch ended up the only base whose shell
+        // resolved icons and styling properly.
+        "plasma-integration",
+        "plasma-keyboard",
         "plasma-breeze",
         "breeze-gtk",
+        "qqc2-breeze-style",
         "kde-gtk-config",
         "qt6-qtwayland",
+        "qt6ct",
+        // The mobile apps, so the launcher has something in it. Arch installs these; leaving them
+        // out gave Fedora a shell with an app grid and almost nothing to put in it.
+        "angelfish",
+        "kasts",
+        "kclock",
+        "koko",
+        "kweather",
+        "qmlkonsole",
         "google-noto-sans-fonts",
         "google-noto-sans-cjk-fonts",
         "google-noto-emoji-fonts",
@@ -537,7 +552,7 @@ static FEDORA_PLASMA_MOBILE: PackageSet = PackageSet {
         "firefox",
     ],
     groups: &[],
-    check: &["plasma-mobile", "plasma-nano", "plasma-settings", "kwin", "qt6-qtwayland"],
+    check: &["plasma-mobile", "plasma-nano", "plasma-settings", "kwin", "qt6-qtwayland", "plasma-integration"],
     // KWin dying must land on labwc and then Xfce, not on nothing.
     builds_on: Some("xfce"),
 };

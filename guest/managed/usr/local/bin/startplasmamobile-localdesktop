@@ -206,6 +206,50 @@ if [ -c /dev/dri/renderD0 ] && [ -r /usr/local/lib/kgsl-drm-shim.so ]; then
     fi
 fi
 echo "== KWin: $KWIN_BIN"
+
+# The homescreen the shell is configured for must actually be installed.
+#
+# Plasma Mobile's default layout names the Folio homescreen, and a distribution is free to package
+# a different subset: Fedora 42 ships only Halcyon (`plasma-mobile` carries halcyon's applet and
+# folio's translations but not folio's plugin, and no package provides it). A containment whose
+# plugin is missing fails quietly — the shell still draws its wallpaper, its search field and its
+# panels, so it looks like a working desktop with an app grid that is simply empty, and the only
+# hint is one QML line about HomeScreen not being constructible.
+#
+# So check it here, while plasmashell is not running to overwrite the file, and fall back to a
+# homescreen that is present. Both lib dirs are searched because Fedora uses lib64 where Arch uses
+# lib. Nothing is written when the configured homescreen is fine.
+plasma_applet_present() {
+    for applet_dir in /usr/lib/qt6/plugins/plasma/applets /usr/lib64/qt6/plugins/plasma/applets; do
+        [ -e "$applet_dir/$1.so" ] && return 0
+    done
+    return 1
+}
+
+shell_config="${XDG_CONFIG_HOME:-$HOME/.config}/plasma-org.kde.plasma.mobileshell-appletsrc"
+if [ -r "$shell_config" ] && command -v kwriteconfig6 >/dev/null 2>&1; then
+    configured_homescreen=$(sed -n \
+        's/^plugin=\(org\.kde\.plasma\.mobile\.homescreen\.[A-Za-z0-9._-]*\)$/\1/p' \
+        "$shell_config" | head -1)
+    if [ -n "$configured_homescreen" ] && ! plasma_applet_present "$configured_homescreen"; then
+        for replacement in org.kde.plasma.mobile.homescreen.halcyon \
+                           org.kde.plasma.mobile.homescreen.folio; do
+            plasma_applet_present "$replacement" || continue
+            # Which containment holds the homescreen: the group whose plugin line matched above.
+            containment=$(awk -F'[][]' '
+                /^\[Containments\]\[[0-9]+\]$/ { group = $4 }
+                /^plugin=org\.kde\.plasma\.mobile\.homescreen\./ { print group; exit }
+            ' "$shell_config")
+            if [ -n "$containment" ]; then
+                kwriteconfig6 --file "$shell_config" --group Containments --group "$containment" \
+                    --key plugin "$replacement"
+                echo "== homescreen $configured_homescreen is not installed; using $replacement"
+            fi
+            break
+        done
+    fi
+fi
+
 KWIN="$KWIN_BIN --socket wayland-2 --fullscreen=true --xwayland --no-lockscreen --inputmethod /usr/local/bin/localdesktop-inputmethod"
 SHELL_CMD=/usr/local/bin/localdesktop-plasma-mobile-shell
 
