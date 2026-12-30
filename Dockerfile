@@ -58,11 +58,23 @@ COPY .signing/debug.keystore /root/.android/debug.keystore
 # Compile the APKs (debug for development, unsigned release for publishing; sign either with
 # scripts/sign-apk). The caches keep crates, Gradle and incremental build output between builds;
 # the APK is copied out of the cached target dir so the artifact stage can export it.
+#
+# The APKs are deleted from that cache first, so what leaves this build is always what this build
+# produced. Without that, a build whose sources are unchanged can skip packaging, leave the previous
+# APK sitting in the cache and export it — which is how a VKBRIDGE_IN_APK=1 APK came back out of a
+# build that had the flag off, bridge libraries included: byte-identical, down to the sha256. A
+# release built after a test build would then carry the submodule's libraries without the recipe
+# that declares them, failing the reproducible-build comparison in docs/releasing.md, and an
+# installed APK could not be trusted to match the commit it claims. Also clear the staged jniLibs,
+# so native libraries that are no longer in assets/libs cannot survive into the next package.
 RUN --mount=type=cache,id=ld-cargo-registry,target=/root/.cargo/registry \
     --mount=type=cache,id=ld-cargo-git,target=/root/.cargo/git \
     --mount=type=cache,id=ld-gradle,target=/root/.gradle \
     --mount=type=cache,id=ld-target,target=/app/target \
-    x build --release --platform android --arch arm64 --format apk \
+    rm -f target/x/release/android/gradle/app/build/outputs/apk/debug/*.apk \
+        target/x/release/android/gradle/app/build/outputs/apk/release/*.apk \
+    && rm -rf target/x/release/android/gradle/app/src/main/jniLibs \
+    && x build --release --platform android --arch arm64 --format apk \
     && mkdir -p /out/x/release/android/gradle/app/build/outputs/apk/debug \
         /out/x/release/android/gradle/app/build/outputs/apk/release \
     && cp target/x/release/android/gradle/app/build/outputs/apk/debug/app-debug.apk \
