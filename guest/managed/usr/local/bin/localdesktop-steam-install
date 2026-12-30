@@ -33,6 +33,86 @@ if [ "${1:-}" = --channel ]; then
 fi
 # Pocket Penguin: downloads only with the user's OK on the consent screen (Steam and x86 games).
 localdesktop-allowed steam || exit 1
+
+# Valve's arm64 client links steamui.so against GTK 2 (libgtk-x11-2.0.so.0), and nothing on a current
+# Arch guest can satisfy it: Arch has dropped gtk2 from its repositories (pacman -F finds no
+# provider), the Arch Linux ARM mirrors no longer carry it, and Valve's own steamrt3c platform
+# libraries are i386 and x86-64 only — there is no arm64 pv-runtime. Without it the client dies at
+# startup with "Steam - Fatal Error | Failed to load steamui.so" and nothing else.
+#
+# So fetch Debian's build of the final GTK 2 release, check it against the sha256 Debian publishes,
+# and keep the two libraries in a directory only Steam is pointed at (localdesktop-steam puts it on
+# LD_LIBRARY_PATH). Of the 25 libraries they need, the guest's GTK 3 stack already provides every one
+# except the other half of this pair, so nothing else comes with them and no GTK 2 lands in /usr/lib
+# where other programs could bind to it. DroidDeck solves the same error for the x86-64 client the
+# same way, from Valve's runtime (their progress log); arm64 has no such runtime to take it from.
+gtk2_dir=$HOME/.local/share/localdesktop-steam/libs
+gtk2_deb=libgtk2.0-0_2.24.33-2+deb12u1_arm64.deb
+gtk2_sha=d035cfd259b330a641a6b7310748ba2f42903b795d4923fa4fb23bacb872ac07
+provide_gtk2() {
+  # The guest's own gtk2 package (guest/pkgbuilds/gtk2, shipped like gamescope through
+  # /usr/local/share/localdesktop/packages) is the proper source, so when GTK 2 is already here there
+  # is nothing to do and the download below never runs.
+  [ -e /usr/lib/libgtk-x11-2.0.so.0 ] && return 0
+  [ -e "$gtk2_dir/libgtk-x11-2.0.so.0" ] && [ -e "$gtk2_dir/libgdk-x11-2.0.so.0" ] && return 0
+  echo "== STEP $(date -u +%H:%M:%S) fetching GTK 2 for Steam's interface (Arch no longer packages it)"
+  gtk2_work=$(mktemp -d) || return 1
+  gtk2_from=
+  for gtk2_host in https://deb.debian.org/debian https://archive.debian.org/debian; do
+    curl -fsSL --max-time 180 -o "$gtk2_work/$gtk2_deb" \
+      "$gtk2_host/pool/main/g/gtk+2.0/$gtk2_deb" || continue
+    if printf '%s  %s\n' "$gtk2_sha" "$gtk2_work/$gtk2_deb" | sha256sum -c --status; then
+      gtk2_from=$gtk2_host
+      break
+    fi
+    echo "droiddeck-steam-install: $gtk2_deb from $gtk2_host failed its checksum" >&2
+    rm -f "$gtk2_work/$gtk2_deb"
+  done
+  if [ -z "$gtk2_from" ]; then
+    rm -rf "$gtk2_work"
+    echo "droiddeck-steam-install: could not fetch $gtk2_deb; Steam's interface needs GTK 2" >&2
+    return 1
+  fi
+  # A .deb is an ar archive wrapping data.tar.*; bsdtar reads both. Everything is unpacked and the
+  # two libraries picked out by name afterwards, rather than matching archive members, because the
+  # inner paths carry Debian's multiarch directory and the compression varies between releases.
+  if ! bsdtar -xOf "$gtk2_work/$gtk2_deb" 'data.tar*' | bsdtar -xf - -C "$gtk2_work"; then
+    rm -rf "$gtk2_work"
+    echo "droiddeck-steam-install: unpacking $gtk2_deb failed" >&2
+    return 1
+  fi
+  mkdir -p "$gtk2_dir"
+  for gtk2_lib in gtk gdk; do
+    gtk2_src=$(find "$gtk2_work" -type f -name "lib${gtk2_lib}-x11-2.0.so.0.*" | head -1)
+    if [ -z "$gtk2_src" ]; then
+      rm -rf "$gtk2_work"
+      echo "droiddeck-steam-install: $gtk2_deb carried no lib${gtk2_lib}-x11-2.0" >&2
+      return 1
+    fi
+    cp -f "$gtk2_src" "$gtk2_dir/" &&
+      ln -sfn "${gtk2_src##*/}" "$gtk2_dir/lib${gtk2_lib}-x11-2.0.so.0"
+  done
+  rm -rf "$gtk2_work"
+}
+provide_gtk2 || exit 1
+
+# Valve's client needs libraries that no package set here declares, and it dies with a different
+# error for each one: openal (vgui2_s.so, "Could not load module 'vgui2_s.so'"), ibus (the web
+# helper, "libibus-1.0.so.5: cannot open shared object file" — and since Steam's whole interface is
+# that web helper, its absence looks exactly like Steam not launching), and a software Vulkan driver,
+# because the client refuses to start without a Vulkan device implementing VK_KHR_xlib_surface.
+# Mesa's lavapipe (vulkan-swrast) is the only thing here that provides it: Steam's own bundled
+# SwiftShader enumerates a device but is too old to carry that extension. Install them up front so
+# the next phone does not rediscover them one crash at a time, as this one did.
+steam_deps="openal ibus vulkan-swrast"
+if ! localdesktop-pkg installed $steam_deps >/dev/null 2>&1; then
+  echo "== STEP $(date -u +%H:%M:%S) installing the libraries Steam's client needs"
+  # shellcheck disable=SC2086
+  localdesktop-pkg install $steam_deps || {
+    echo "droiddeck-steam-install: could not install Steam's libraries: $steam_deps" >&2
+    exit 1
+  }
+fi
 manifest=steam_client_${steam_channel}_linuxarm64
 stamp=$steam_root/package/droiddeck-installed
 legacy_stamp=$steam_root/package/bannerlator-installed
@@ -188,6 +268,18 @@ if [ -n "$sync" ]; then
   fi
   echo "== STEP $(date -u +%H:%M:%S) updating the arm64 Steam client to $version (was ${installed:-none}) for the x86-64 client"
 fi
+# unzip is in no package list in src/core/platform.rs, so a guest may well not have it — this phone
+# did not, and the install died at the first part with "unzip: command not found" after downloading
+# it. bsdtar reads zips too and ships with libarchive, which pacman itself depends on, so it is
+# always there. Same fallback as localdesktop-install-brave-origin, for the same reason.
+if command -v unzip >/dev/null 2>&1; then
+  unpack() { unzip -qo "$1" -d "$2"; }
+elif command -v bsdtar >/dev/null 2>&1; then
+  unpack() { bsdtar -xof "$1" -C "$2"; }
+else
+  echo "droiddeck-steam-install: needs unzip or bsdtar to unpack the client parts" >&2
+  exit 1
+fi
 total=$(grep -c . "$work/parts" 2>/dev/null || echo 0)
 total_bytes=$(awk '{ n += $4 } END { print n + 0 }' "$work/parts")
 
@@ -214,7 +306,7 @@ while read -r block file sum size; do
     fi
   done
   [ -n "$fetched" ] || { echo "droiddeck-steam-install: $file failed on every CDN" >&2; exit 1; }
-  unzip -qo "$parts/$file" -d "$steam_root"
+  unpack "$parts/$file" "$steam_root"
   : > "$parts/$file.unpacked"
   rm -f "$parts/$file"
   done_bytes=$((done_bytes + size))
@@ -247,6 +339,18 @@ ln -sfn "$steam_root/steamrtarm64" "$HOME/.steam/binarm64"
 ln -sfn "$steam_root/linux32" "$HOME/.steam/sdk32"
 echo "$version" > "$stamp"
 rm -rf "$parts"
+# Give the menu entry Valve's own icon now that it exists. The entry names the icon
+# (Icon=localdesktop-steam) rather than a path, and the overlay ships a placeholder under
+# /usr/local/share/icons; ~/.local/share/icons comes first in the XDG lookup, so copying it here
+# upgrades the tile without touching the managed desktop entry, which every session start rewrites.
+# It goes in the directory matching its real size (Valve ships a 128x128 tray icon) — filing an image
+# under a size it is not makes the theme scale from the wrong source. A failure is not worth aborting
+# an otherwise good install over, hence the guards.
+icon_src=$steam_root/public/steam_tray_posix.png
+if [ -f "$icon_src" ]; then
+  icon_dir=$HOME/.local/share/icons/hicolor/128x128/apps
+  mkdir -p "$icon_dir" && cp -f "$icon_src" "$icon_dir/localdesktop-steam.png" || true
+fi
 if [ -n "$fallback" ]; then
   echo "$stable_channel" > "$channel_state"
   echo "== STEP $(date -u +%H:%M:%S) the Steam client now follows $stable_channel (beta in ~/.config/droiddeck/steam-channel returns to $beta_channel)"

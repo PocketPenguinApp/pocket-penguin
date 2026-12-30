@@ -1678,6 +1678,31 @@ fn clear_guest_tmp() {
     if removed > 0 {
         log::info!("Emptied the guest's /tmp ({removed} entries)");
     }
+    create_x11_socket_dir();
+}
+
+/// Recreates `/tmp/.X11-unix`, which every X11 program in the guest depends on.
+///
+/// KWin (and wlroots) require this directory to exist already and will not create it: on an
+/// ordinary Linux systemd-tmpfiles makes it at boot, and nothing in the guest plays that part. So
+/// emptying /tmp above takes it away and the session comes up with no X11 socket at all, logging
+/// only `kwin_xwl: /tmp/.X11-unix does not exist. Please check your installation` followed by
+/// `Failed to establish X11 socket`. Xwayland then never starts and `DISPLAY` stays empty, so every
+/// X11-only program fails to open a display — which reached the user as Steam crashing the instant
+/// it opened (`XOpenDisplay failed`, `SDL_Init failed: No available video device`), with nothing to
+/// suggest the cause was the session rather than Steam.
+///
+/// Mode 1777 with the sticky bit, as on any Linux: the guest's programs run as different uids under
+/// PRoot and all of them need to bind or connect here.
+fn create_x11_socket_dir() {
+    let dir = Path::new(guest_root()).join("tmp/.X11-unix");
+    if let Err(error) = fs::create_dir_all(&dir) {
+        log::warn!("Could not create the guest's /tmp/.X11-unix, X11 programs will not run: {error}");
+        return;
+    }
+    if let Err(error) = fs::set_permissions(&dir, fs::Permissions::from_mode(0o1777)) {
+        log::warn!("Could not make the guest's /tmp/.X11-unix world-writable: {error}");
+    }
 }
 
 /// Stamp of the one-time removal of PRoot's meta files.

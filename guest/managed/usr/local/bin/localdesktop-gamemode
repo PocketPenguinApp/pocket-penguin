@@ -70,7 +70,7 @@ progress() {
         wait
         rm -f "$STARTING"
     else
-        notify-send -a Steam -i /root/.local/share/Steam/public/steam_tray_posix.png "Steam is starting" \
+        notify-send -a Steam -i localdesktop-steam "Steam is starting" \
             "Game Mode opens when Steam is ready; after a Steam update it can take minutes."
     fi
 }
@@ -82,6 +82,35 @@ if running; then
     # A steam:// link goes to the running client.
     [ $# -gt 0 ] && exec localdesktop-steam "$@"
     exit 0
+fi
+# gamescope is a Vulkan compositor, so Game Mode needs a Vulkan device. On a phone whose GPU has no
+# open driver the session runs on llvmpipe, which gives OpenGL 4.6 and no Vulkan at all, and
+# gamescope dies with "vulkan: failed to find physical device" followed by SDL_Vulkan_CreateSurface
+# failing on VK_KHR_wayland_surface — which reaches the user as Steam crashing the moment it opens.
+#
+# Do not probe separately for this: localdesktop-gpu-env.sh is where the GPU decision is made, and it
+# exports VK_ICD_FILENAMES only when it found a driver it could use, so an unset value here is that
+# same decision arriving. Steam's own desktop UI needs only OpenGL, so fall back to it with a logged
+# reason, exactly as the Plasma launcher hands over to Xfce when KWin cannot composite.
+if [ -z "${VK_ICD_FILENAMES:-}" ] && [ -r /usr/local/lib/localdesktop-gpu-env.sh ]; then
+    . /usr/local/lib/localdesktop-gpu-env.sh
+fi
+if [ -z "${VK_ICD_FILENAMES:-}" ]; then
+    echo "== no Vulkan driver: gamescope cannot start, running Steam's Big Picture without it"
+    # Say this once per install, not at every launch. The reason belongs in the log, where it is
+    # written every time; telling the user on each tap that their phone has no GPU driver is noise
+    # they can do nothing about.
+    told=$HOME/.local/share/localdesktop-steam/.gamemode-unavailable
+    if [ ! -e "$told" ] && command -v notify-send >/dev/null 2>&1; then
+        mkdir -p "${told%/*}" && : > "$told"
+        notify-send -a Steam -i localdesktop-steam "Steam opens without Game Mode" \
+            "Game Mode needs a GPU driver this phone does not have, so Steam runs on its own." 2>/dev/null
+    fi
+    # Big Picture, just not inside gamescope: the client's own Big Picture interface works on the
+    # CPU (device-proven), while gamescope needs a Vulkan device and dies without one. No
+    # -steamdeck/-steamos3 here — those belong with gamescope's gamepad-only session, and Steam
+    # keeps whichever interface it was last left in anyway.
+    exec /usr/local/bin/localdesktop-steam "$@"
 fi
 watch
 mkdir -p /run/localdesktop-pad && rm -f "$STARTING"

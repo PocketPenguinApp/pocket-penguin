@@ -102,6 +102,42 @@ exec /usr/local/bin/localdesktop-fex steam "$verb" "$@"
 EOF
 chmod 755 "$tool/launch"
 channel=$(localdesktop-steam-install --channel)
+# Steam's interface needs GTK 2, which localdesktop-steam-install keeps in its own directory instead
+# of /usr/lib: Arch no longer packages gtk2, and nothing else in the guest should start binding to a
+# GTK 2 we brought in for Steam. Pointing only Steam at it keeps that contained.
+gtk2_dir=$HOME/.local/share/localdesktop-steam/libs
+if [ -d "$gtk2_dir" ]; then
+    export LD_LIBRARY_PATH="$gtk2_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+# Steam's interface is CEF, and which GPU flags work depends on whether there is a Vulkan driver.
+# With one, ANGLE on Vulkan is what Valve's client expects. Without one — this phone's GPU has no open
+# driver, so the whole session runs on llvmpipe — asking CEF for Vulkan kills the web helper as it
+# starts: the client logs "vkEnumeratePhysicalDevices failed, unable to init and enumerate GPUs with
+# Vulkan" and "BInit - Unable to initialize Vulkan!", steamwebhelper dies, and no window is ever
+# drawn, which looks exactly like Steam failing to launch. DroidDeck runs its desktop client with
+# -cef-disable-gpu for the same reason, and their test_cef_software_is_scoped_to_the_kde_client
+# asserts that pairing (software means -cef-disable-gpu and no -cef-use-angle=vulkan), so follow it.
+#
+# Also point the Vulkan loader at the SwiftShader ICD Steam ships for arm64, so the client's own
+# Vulkan init finds a software device rather than none. VK_ICD_FILENAMES being empty is the session's
+# GPU decision arriving here, the same signal localdesktop-gamemode reads.
+if [ -n "${VK_ICD_FILENAMES:-}" ]; then
+    cef_gpu="-cef-force-gpu -cef-use-gl=angle -cef-use-angle=vulkan"
+else
+    cef_gpu="-cef-disable-gpu"
+    # Mesa's lavapipe (vulkan-swrast) first: it is a software Vulkan device that implements
+    # VK_KHR_xlib_surface, which is what the client asks for to present into its X11 window. Steam's
+    # own bundled SwiftShader enumerates a device but is a 2022 build without that extension, so the
+    # client got as far as "Vulkan missing requested extension 'VK_KHR_xlib_surface'" and still
+    # refused to start. Keep SwiftShader as the fallback for a guest without lavapipe.
+    if [ -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
+        export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+        echo "== no GPU driver: Steam's interface renders on the CPU through lavapipe"
+    elif [ -f "$S/steamrtarm64/vk_swiftshader_icd.json" ]; then
+        export VK_ICD_FILENAMES="$S/steamrtarm64/vk_swiftshader_icd.json"
+        echo "== no GPU driver and no lavapipe: trying Steam's own SwiftShader"
+    fi
+fi
 # The client exits with 42 to restart itself after an update, as steam.sh handles; up to five times.
 n=0
 while :; do
@@ -110,7 +146,7 @@ while :; do
     running || localdesktop-steam-compat
     # shellcheck disable=SC2086
     "$S/steamrtarm64/steam" -clientbeta "$channel" "$ui" $deck -no-cef-sandbox -cef-ozone-platform=x11 \
-        -cef-force-gpu -cef-use-gl=angle -cef-use-angle=vulkan "$@"
+        $cef_gpu "$@"
     rc=$?
     echo "== steam exited rc=$rc"
     [ "$rc" = 42 ] && [ "$n" -lt 5 ] || exit "$rc"
