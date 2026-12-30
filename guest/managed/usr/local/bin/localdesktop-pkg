@@ -46,9 +46,34 @@ unsupported() {
     exit 2
 }
 
+# Callers name packages the way Arch does, because Arch is where this tree started. The same
+# software is named differently elsewhere, and a caller that spells out one distribution's names is
+# a caller that only works there - the Steam installer asked dnf for "openal" and "vulkan-swrast"
+# and got nothing, on a system carrying both. Translating here keeps every caller distro-agnostic;
+# a name with no entry passes through untouched, which is the common case.
+translate() {
+    for t_pkg in "$@"; do
+        case $b:$t_pkg in
+            dnf:openal)         printf '%s\n' openal-soft ;;
+            apt:openal)         printf '%s\n' libopenal1 ;;
+            apk:openal)         printf '%s\n' openal-soft ;;
+            dnf:vulkan-swrast)  printf '%s\n' mesa-vulkan-drivers ;;
+            apt:vulkan-swrast)  printf '%s\n' mesa-vulkan-drivers ;;
+            apk:vulkan-swrast)  printf '%s\n' mesa-vulkan-swrast ;;
+            dnf:bsdtar)         printf '%s\n' bsdtar ;;
+            apt:bsdtar)         printf '%s\n' libarchive-tools ;;
+            *)                  printf '%s\n' "$t_pkg" ;;
+        esac
+    done
+}
+
 cmd=${1:-}
 [ $# -gt 0 ] && shift || true
 b=$(backend)
+# Every verb that takes package names takes translated ones.
+case $cmd in
+    install|installed) set -- $(translate "$@") ;;
+esac
 
 case $cmd in
 backend)

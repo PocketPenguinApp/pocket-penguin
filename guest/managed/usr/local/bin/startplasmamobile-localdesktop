@@ -199,10 +199,16 @@ if [ -c /dev/dri/renderD0 ] && [ -r /usr/local/lib/kgsl-drm-shim.so ]; then
             [ -n "$LP_NUM_THREADS" ] && export LP_NUM_THREADS
         fi
 
-        # Plasma's own QtQuick drawing goes through its software rasteriser rather than through
-        # llvmpipe's OpenGL: one less emulation layer for the shell's 2D content, and it avoids
-        # re-uploading every QtQuick texture through a CPU "GPU" each frame.
-        export QT_QUICK_BACKEND=software
+        # QT_QUICK_BACKEND=software used to be set here, to spare the shell's 2D content one
+        # emulation layer. It cost the app drawer: on Plasma 6.6 the homescreen's delegates stay
+        # laid out and clickable under the software rasteriser but paint nothing at all, so the
+        # drawer opens empty and a tap on blank wallpaper launches whatever was invisibly there.
+        # Nothing is logged, because nothing fails - the delegate simply draws no content.
+        #
+        # The shell renders through llvmpipe's GL instead. That is slower, and correct: a drawer
+        # whose icons cannot be seen is not a faster drawer. Plasma 6.8 paints them either way,
+        # so keying this on a version would hide the bug on one distribution and ship it on the
+        # other - the backend is left alone everywhere.
     fi
 fi
 echo "== KWin: $KWIN_BIN"

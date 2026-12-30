@@ -53,9 +53,20 @@ provide_gtk2() {
   # The guest's own gtk2 package (guest/pkgbuilds/gtk2, shipped like gamescope through
   # /usr/local/share/localdesktop/packages) is the proper source, so when GTK 2 is already here there
   # is nothing to do and the download below never runs.
-  [ -e /usr/lib/libgtk-x11-2.0.so.0 ] && return 0
+  #
+  # Ask the dynamic loader rather than naming a directory: this used to test /usr/lib alone, which is
+  # where Arch keeps libraries and is not where Fedora keeps them. On Fedora the distribution's own
+  # gtk2 package sits in /usr/lib64, the test missed it, and the installer downloaded a Debian
+  # package to replace a library that was already installed - then died unpacking it, because the
+  # unpacker that fetch needs is an Arch package too. Whatever can load the library has it.
+  if command -v ldconfig >/dev/null 2>&1 && ldconfig -p 2>/dev/null | grep -q 'libgtk-x11-2\.0\.so\.0'; then
+    return 0
+  fi
+  for gtk2_libdir in /usr/lib /usr/lib64 /lib /lib64; do
+    [ -e "$gtk2_libdir/libgtk-x11-2.0.so.0" ] && return 0
+  done
   [ -e "$gtk2_dir/libgtk-x11-2.0.so.0" ] && [ -e "$gtk2_dir/libgdk-x11-2.0.so.0" ] && return 0
-  echo "== STEP $(date -u +%H:%M:%S) fetching GTK 2 for Steam's interface (Arch no longer packages it)"
+  echo "== STEP $(date -u +%H:%M:%S) fetching GTK 2 for Steam's interface (this system does not package it)"
   gtk2_work=$(mktemp -d) || return 1
   gtk2_from=
   for gtk2_host in https://deb.debian.org/debian https://archive.debian.org/debian; do
