@@ -9,23 +9,54 @@ submodule `external/MaliBridge`, pinned to:
 | Commit | `721b07554100d719b79a8929b1ee2237172e7998` (2026-12-26) |
 | Licence | GPL-3.0-or-later with section 7 additional terms (`external/MaliBridge/NOTICE`) |
 
-**Status: Stage 2 written, never run against the GPU.** The app starts the server and the guest
-selects the bridge by name when its socket is there, both halves build, and the About screen carries
-the attribution — but no session has yet rendered a frame through it, and the ICD reaches a phone
-only by hand (`scripts/device/ld-vkbridge-test`) until a base part carries it. The APK still ships
-the server only when built with `VKBRIDGE_IN_APK=1`.
+**Status: the desktop composites on the phone's own GPU.** 2026-12-30: Qualcomm's driver enumerated
+through the socket as `Adreno (TM) 850` (Vulkan 1.4.351, driver `0x8037b011`), upstream's smoke test
+**13 of 13**, **0.5 µs per synchronous call**, and after the fix below KWin presented a complete
+Plasma Mobile desktop — verified by screenshot and by the start marker clearing itself, which only
+happens on real presented frames. The APK still ships the server only when built with
+`VKBRIDGE_IN_APK=1`.
+
+| | llvmpipe | through the bridge |
+|---|---|---|
+| Swiping the drawer | 3.1–3.5 fps | **17 fps** (240 frames in 14 s) |
+| CPU | `kwin_wayland` 99.9%, all eight llvmpipe threads saturated | top consumers ~3%, KWin not in the top five |
+| Bridge stalls | — | 0.9 s blocked in 13.6 s, against **9.3 s in 10 s** before the fix |
 
 | Stage 2 item | State |
 |---|---|
-| 1. Chosen at the `VK_ICD_FILENAMES` seam, socket-gated, software path kept reachable | written (`localdesktop-gpu-env.sh`) |
-| 2. A session that selected the bridge and never drew falls back next start | written (`vkbridge-starting`, cleared by presented frames) |
-| 3. Buffer sharing through `ahb_allocator` / upstream's `server_dmabuf_ahb.c` | **not started — the open question** |
+| 1. Chosen at the `VK_ICD_FILENAMES` seam, socket-gated, software path kept reachable | **done, verified on the phone** |
+| 2. A session that selected the bridge and never drew falls back next start | **done, fired for real on the black screen** |
+| 3. Buffer sharing | **done differently than planned — see below. No `ahb_allocator` work was needed.** |
 | 4. F-Droid `submodules: true` + build step, in the same change as the `VKBRIDGE_IN_APK` flip | not started (release gate) |
 | 5. GPL-3 §7(b) attribution in the About screen | done (`SettingsActivity.java`) |
 
-Item 3 is where this can still fail: swapping the driver is the easy half, and KWin nested still
-allocates through the DRM render node, so whether the bridge's Vulkan can work with what the app's
-allocator hands out is untested.
+### What actually blocked KWin, and the one line that fixed it
+
+Zink needs `VK_EXT_image_drm_format_modifier` to hand out an fd for an image it did not make
+exportable — every window pixmap Xwayland passes on. **No Android vendor driver implements it**: it
+describes DRM tilings and these drivers have no DRM. The bridge can answer the queries itself with
+the LINEAR modifier only, but that mode is gated behind its *export* emulation:
+
+```c
+if (!can_export && can_import)  emu |= VKB_EMU_DMABUF_EXPORT;
+if (!drmmod && (emu & VKB_EMU_DMABUF_EXPORT) && !(emu & VKB_EMU_DMABUF_AHB) && !env_off("VKBRIDGE_EMU_DRMMOD"))
+    emu |= VKB_EMU_DRM_MOD_LINEAR;
+```
+
+This Adreno exports dma-bufs natively, so `VKB_EMU_DMABUF_EXPORT` never armed, the modifier
+emulation could not arm either, and the session ran with `zink: could not create swapchain`,
+presenting nothing. `VKBRIDGE_FAKE_MISSING=dmabufexport` forces `can_export = 0`, which arms both;
+`src/android/vkbridge.rs` now passes it when starting the server, so no file on the device is needed.
+
+Note what this means for the plan: **item 3 needed no buffer work at all.** The driver imports
+dma-bufs itself and the export emulation supplies the rest from the dma-heap; the app's
+`ahb_allocator` was never involved. The 1–3 hours budgeted for it bought a one-line environment
+variable, found by reading upstream's own comment, which describes this failure down to the Mesa
+warning.
+
+**Do not read a CPU drop while the bridge is selected as a win on its own.** Before the fix the phone
+sat at 666% idle because nothing was presenting; that was the black screen, not acceleration. Pair
+every CPU figure with a frame count.
 
 ## Why
 

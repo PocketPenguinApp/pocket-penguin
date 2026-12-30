@@ -58,6 +58,15 @@ printf "  %-22s %s\n" "start marker" "$(test -e /etc/localdesktop/vkbridge-start
 printf "  %-22s %s\n" "session picked" "${VK_ICD_FILENAMES:-(none: software rendering)}"
 ' 2>&1 | grep -v 'proot warning'
 
+say "== what the server decided (its own log)"
+adb shell "run-as $PKG sh -c 'grep -iE \"override|GPU:|dma-buf export|image_drm_format_modifier|probe: identity\" files/vkbridge/server.log 2>/dev/null | tail -6'" 2>/dev/null | tr -d '\r' | sed 's/^/  /'
+if ! adb shell "run-as $PKG sh -c 'test -r files/vkbridge/server.log'" 2>/dev/null; then
+    say "  no server.log: the app did not start the server, or started it without --log."
+    say "  That file's absence is the tell for a mis-named variable - the server's names come from"
+    say "  server_main.c (VKBRIDGE_SOCKET, VKBRIDGE_CACHE_DIR, VKBRIDGE_SERVER_LOG), and guessing"
+    say "  them means <cache dir>/env is never read and every knob set through it silently does nothing."
+fi
+
 say "== does the phone's driver answer through the bridge?"
 "$HERE/ld-exec" '
 icd=/usr/local/share/vkbridge/droidbridge_icd.json

@@ -27,13 +27,16 @@ dismissals included ([architecture](docs/architecture.md)).
 
 **Everything above with "GPU" in it needs a phone whose GPU has an open driver, which the current
 test phone does not have.** Its Adreno 850 has no device entry in any released Mesa (support exists
-only as unmerged Qualcomm MR 45384), so that phone runs the whole desktop on llvmpipe: KWin
-compositing saturates all eight cores, Game Mode cannot start at all because gamescope needs a
-Vulkan device, and Steam runs its own Big Picture at 3.1–3.5 fps (measured 2026-12-30 while
-scrolling, panel at 90 Hz). None of that is a regression in the work above — it is what the same
-code does with no driver under it, and the route back is the vendor-driver bridge
-([docs/third-party/malibridge](docs/third-party/malibridge/README.md), Stage 2 written and not yet
-run against the GPU), not tuning.
+only as unmerged Qualcomm MR 45384), so Mesa's own drivers refuse it and the desktop fell back to
+llvmpipe: KWin compositing saturated all eight cores, Game Mode could not start at all because
+gamescope needs a Vulkan device, and Steam ran its own Big Picture at 3.1–3.5 fps.
+
+**As of 2026-12-30 that phone composites on its GPU again, through the vendor-driver bridge** — a
+Vulkan ICD in the guest forwarding every call to a server in the app, which replays it on the driver
+Android itself renders with ([docs/third-party/malibridge](docs/third-party/malibridge/README.md)).
+Plasma Mobile draws, and swiping the drawer went from 3.1–3.5 fps to 17 fps with KWin off the top of
+`top` entirely. Not yet durable: the guest ICD reaches the phone by hand until a base part carries
+it, and Steam has not been re-measured on it.
 
 ## Queue (set 2026-12-08)
 One list of everything open, in order; the sections below hold the details.

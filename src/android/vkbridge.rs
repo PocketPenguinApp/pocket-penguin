@@ -96,9 +96,47 @@ pub fn start(guest_tmp: &Path) -> bool {
     let log_file = state.join("server.log");
     let mut command = Command::new(&server);
     command
+        // Names and flags both, and taken from server_main.c rather than guessed: the server reads
+        // VKBRIDGE_SOCKET, VKBRIDGE_CACHE_DIR and VKBRIDGE_SERVER_LOG, and accepts --socket,
+        // --cache-dir and --log. Inventing "VKBRIDGE_CACHE" and "VKBRIDGE_LOG" cost a device session:
+        // the server then has no cache directory, so <cache dir>/env — the only way to set its knobs
+        // without a rebuild — is never read, and every experiment through it silently does nothing
+        // while looking like a result (2026-12-30).
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--cache-dir")
+        .arg(&cache)
+        .arg("--log")
+        .arg(&log_file)
         .env("VKBRIDGE_SOCKET", &socket)
-        .env("VKBRIDGE_CACHE", &cache)
-        .env("VKBRIDGE_LOG", &log_file)
+        .env("VKBRIDGE_CACHE_DIR", &cache)
+        .env("VKBRIDGE_SERVER_LOG", &log_file)
+        // Tell the server to treat this driver as unable to export dma-bufs, which is what makes
+        // KWin able to draw at all. The chain, from server_emu.c:
+        //
+        //     if (!can_export && can_import)  emu |= VKB_EMU_DMABUF_EXPORT;
+        //     if (!drmmod && (emu & VKB_EMU_DMABUF_EXPORT) && !(emu & VKB_EMU_DMABUF_AHB) && ...)
+        //         emu |= VKB_EMU_DRM_MOD_LINEAR;
+        //
+        // Zink needs VK_EXT_image_drm_format_modifier to hand out an fd for an image it did not
+        // make exportable — every window pixmap Xwayland passes on, and the buffers a browser makes
+        // through GBM. No Android vendor driver implements that extension; it describes DRM
+        // tilings, and these drivers have no DRM. The bridge can answer it itself with the LINEAR
+        // modifier only, but only on top of its export emulation — and a driver that exports
+        // dma-bufs natively, as this Adreno does, never arms that. The result is no modifiers,
+        // `zink: could not create swapchain`, and a session that runs and presents nothing.
+        //
+        // So the export is emulated deliberately, on pages from the dma-heap. Measured on this
+        // phone: the desktop went from presenting nothing to 17 fps while swiping (llvmpipe managed
+        // 3.1-3.5), KWin left the top of `top` entirely, and the bridge's own stall accounting fell
+        // from 9.3 s blocked in a 10 s window to 0.9 s in 13.6 s.
+        //
+        // Safe as a default *here* because this app only reaches the bridge on a GPU no open driver
+        // supports, which on Android means a vendor driver, which means no modifier extension. It
+        // costs an emulated export on a driver that had a real one, which is the price of the
+        // extension. `<cache dir>/env` still overrides it for a tester, since the file is consulted
+        // before the environment.
+        .env("VKBRIDGE_FAKE_MISSING", "dmabufexport")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
