@@ -26,7 +26,6 @@ use smithay::backend::renderer::{Color32F, Frame, Renderer};
 use smithay::input::keyboard::FilterResult;
 use smithay::input::pointer::{self, CursorImageStatus, CursorImageSurfaceData};
 use smithay::input::touch;
-use smithay::reexports::wayland_server::protocol::wl_pointer::ButtonState as WlButtonState;
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
 use smithay::utils::{Physical, Point, Rectangle, Size, Transform, SERIAL_COUNTER};
 use smithay::wayland::compositor::with_states;
@@ -660,6 +659,22 @@ fn resize_desktop(backend: &mut WaylandBackend, window: Size<i32, Physical>) {
     schedule_frame(backend);
 }
 
+/// Frames presented since the current desktop session started, counted for the start markers below.
+///
+/// **Per session, not per process.** The markers are written at every session start, so a counter
+/// that only ever counts up clears them once and never again: the second session of an app run then
+/// finds a marker it has no way to clear and disables the very thing the marker guards. That is not
+/// hypothetical — the first session to come up on the vendor-driver bridge worked, and the next one
+/// refused with "the last start with the GPU bridge never drew a frame" while it was drawing
+/// (2026-12-30). The tearing shim had the same hole, silently, for every session after the first.
+static PRESENTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Re-arms the start-marker clearing for a session that is about to begin. Called from
+/// `start_session`, beside the code that writes the markers, so the two cannot drift apart.
+pub fn rearm_start_markers() {
+    PRESENTED.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Tells the guest that this session is genuinely drawing, by removing the marker its launcher
 /// wrote before loading the frame-completion shim (see the no-GPU branch of
 /// startplasmamobile-localdesktop). Finding the marker on the next start is what makes the launcher
@@ -670,7 +685,7 @@ fn resize_desktop(backend: &mut WaylandBackend, window: Size<i32, Physical>) {
 /// directions: KWin stayed alive through the deadlock that blacked the screen, and the timer never
 /// fired on a session that was working perfectly well.
 fn clear_shim_marker_once() {
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::Ordering;
     /// Enough presented frames to mean the desktop really came up, and low enough to be reached on
     /// a desktop that is merely sitting there. A settled Plasma session redraws only when something
     /// changes: measured on this phone at about 30 frames in the first two minutes and `0.0/s`
@@ -680,7 +695,6 @@ fn clear_shim_marker_once() {
     /// function at all — so separating "drew the desktop" from "wedged" needs a small number, not a
     /// large one. Raising it protects against nothing and reintroduces that bug.
     const FRAMES: u32 = 8;
-    static PRESENTED: AtomicU32 = AtomicU32::new(0);
     let seen = PRESENTED.fetch_add(1, Ordering::Relaxed);
     if seen != FRAMES {
         return;

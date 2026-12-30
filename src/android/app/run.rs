@@ -126,12 +126,16 @@ fn start_session(android_app: AndroidApp) {
     // see `ahb_allocator` for why a memfd is not a substitute.
     ahb_allocator::reset();
     ahb_allocator::start(Path::new(&format!("{}/tmp", config::guest_root())));
+    // The start markers below are per session, so the frame counter that clears them has to be
+    // re-armed here: left counting from the last session it clears them once per app process, and
+    // every session after the first then finds a marker it cannot clear.
+    crate::android::backend::wayland::event_handler::rearm_start_markers();
     // Also before the guest: the session's GPU environment is decided by the first script it runs,
     // and `localdesktop-gpu-env.sh` chooses the bridge only when this socket is already there. A
     // phone whose GPU has an open driver never reaches the bridge, and a build without the server
     // bundled logs once and changes nothing.
     if vkbridge::start(Path::new(&format!("{}/tmp", config::guest_root()))) {
-        vkbridge::mark_starting(Path::new(config::guest_root()));
+        log::info!("vulkan bridge: available to this session if its ICD is installed");
     }
     launch();
     // Start the standalone-client PipeWire/AAudio backend.

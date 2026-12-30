@@ -12,6 +12,13 @@
 #
 # Managed by the Local Desktop app: it is rewritten on every app start, so local edits are lost.
 LOCALDESKTOP_GPU_PRELOAD=
+# What the caller asked for, captured before any probe below can change it. LOCALDESKTOP_GPU=0 has
+# two meanings that must not be conflated: set on entry it is a deliberate opt-out to respect, but
+# set by a probe in this script it means "the bundled driver cannot drive this GPU" — which is the
+# vendor-driver bridge's cue, not a reason to skip it. Gating the bridge on the mutated variable is
+# why the first session with a working bridge still came up on llvmpipe (2026-12-30): turnip refused
+# the GPU, set it to 0, and the bridge branch then disqualified itself.
+LOCALDESKTOP_GPU_REQUESTED=${LOCALDESKTOP_GPU:-1}
 LOCALDESKTOP_TURNIP_ICD=/opt/turnip-kgsl/share/vulkan/icd.d/freedreno_icd.aarch64.json
 # The vendor-driver bridge's ICD (MaliBridge, docs/third-party/malibridge). Deliberately not in
 # /usr/local/share/vulkan/icd.d: the loader scans that directory by itself, which would make the
@@ -143,9 +150,17 @@ fi
 # with XDG_RUNTIME_DIR defaulted, because vulkaninfo fails before it ever reaches a driver without
 # one. The DRM preloads come along because KWin nested still allocates through the render node; the
 # bridge replaces the driver, not the buffer path (Stage 2 item 3 reuses ahb_allocator for that).
-if [ -z "${VK_ICD_FILENAMES:-}" ] && [ "${LOCALDESKTOP_GPU:-1}" != 0 ] \
+if [ -z "${VK_ICD_FILENAMES:-}" ] && [ "$LOCALDESKTOP_GPU_REQUESTED" != 0 ] \
     && [ -r "$LOCALDESKTOP_BRIDGE_ICD" ] && [ -S "$LOCALDESKTOP_BRIDGE_SOCKET" ]; then
     if [ -e /etc/localdesktop/vkbridge-starting ]; then
+        # Consume it, so this costs the bridge one start and not every start after it. Written below
+        # when the bridge is selected, removed by the app once frames have been presented; finding it
+        # here means the session that selected it never drew. Same shape as the frame-completion
+        # shim's marker in startplasmamobile-localdesktop, which is where this belongs: the guest
+        # arms it as it enables the thing, so the marker cannot be mistaken for one written for the
+        # session now starting. Writing it from the app instead made every session refuse the bridge
+        # on a marker meant for itself (2026-12-30).
+        rm -f /etc/localdesktop/vkbridge-starting
         echo "localdesktop-gpu: the last start with the GPU bridge never drew a frame: running without it" >&2
     else
         export VK_ICD_FILENAMES="$LOCALDESKTOP_BRIDGE_ICD" MESA_LOADER_DRIVER_OVERRIDE=zink
@@ -154,7 +169,15 @@ if [ -z "${VK_ICD_FILENAMES:-}" ] && [ "${LOCALDESKTOP_GPU:-1}" != 0 ] \
             if LD_PRELOAD="$LOCALDESKTOP_GPU_PRELOAD" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}" \
                 timeout 20 vulkaninfo --summary 2>/dev/null | grep -q 'deviceName'; then
                 echo "localdesktop-gpu: no open driver for this GPU: using the phone's own through the bridge" >&2
+                # A usable GPU exists again, so undo the verdict turnip's refusal left behind: the
+                # marker tells the app not to offer a render node next start, and KWin allocates
+                # through exactly that node.
+                LOCALDESKTOP_GPU=1
                 rm -f /etc/localdesktop/gpu-unusable 2>/dev/null
+                # Arm the guard now that the bridge is actually selected, for the app to clear once
+                # frames reach the screen.
+                mkdir -p /etc/localdesktop 2>/dev/null
+                : > /etc/localdesktop/vkbridge-starting
             else
                 echo "localdesktop-gpu: the GPU bridge reported no device; falling back to software rendering" >&2
                 LOCALDESKTOP_GPU_PRELOAD=

@@ -24,11 +24,20 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::android::utils::application_context::get_application_context;
+
+/// The server this app started, kept so the next session start can stop and reap it.
+///
+/// `start` runs again at every session start, not only at app start, and a `Child` that is simply
+/// dropped is never waited on — so each restart left a defunct `[libvkbridge_ser]` behind and
+/// another server running against a socket path that had been unlinked out from under it
+/// (2026-12-30: three servers, two of them zombies, after a few restarts).
+static SERVER: Mutex<Option<Child>> = Mutex::new(None);
 
 /// The server, named like a library because the native library directory is the one place Android
 /// lets an app execute a file from.
@@ -49,6 +58,17 @@ pub const GUEST_SOCKET_PATH: &str = "/tmp/vkbridge.sock";
 /// Starts the bridge server for this session, if it is bundled. Returns whether it is serving, so
 /// the caller can decide what to tell the guest.
 pub fn start(guest_tmp: &Path) -> bool {
+    // Stop and reap the one from the previous session before binding the same path again.
+    if let Ok(mut held) = SERVER.lock() {
+        if let Some(mut previous) = held.take() {
+            let _ = previous.kill();
+            match previous.wait() {
+                Ok(status) => log::info!("vulkan bridge: stopped the previous server ({status})"),
+                Err(error) => log::warn!("vulkan bridge: could not reap the previous server: {error}"),
+            }
+        }
+    }
+
     let ctx = get_application_context();
     let server = ctx.native_library_dir.join(SERVER_LIB);
     if !server.exists() {
@@ -82,7 +102,7 @@ pub fn start(guest_tmp: &Path) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let child = match command.spawn() {
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             log::warn!("vulkan bridge: {SERVER_LIB} did not start: {error}");
@@ -91,7 +111,14 @@ pub fn start(guest_tmp: &Path) -> bool {
     };
     let pid = child.id();
 
-    if wait_for_socket(&socket, child) {
+    let bound = wait_for_socket(&socket, &mut child);
+    // Held either way: a server that never bound is still a live process to stop and reap at the
+    // next session start, and dropping the handle here is what leaked the zombies.
+    if let Ok(mut held) = SERVER.lock() {
+        *held = Some(child);
+    }
+
+    if bound {
         log::info!(
             "vulkan bridge: serving at {GUEST_SOCKET_PATH} (pid {pid}); the guest reaches the \
              phone's own Vulkan driver through it"
@@ -111,7 +138,7 @@ pub fn start(guest_tmp: &Path) -> bool {
 /// Waits for the server to bind, giving up early if it exits first — a vendor driver that refuses
 /// to load takes the server with it, and waiting the full timeout for a dead process only delays
 /// the session's fall back to llvmpipe.
-fn wait_for_socket(socket: &Path, mut child: std::process::Child) -> bool {
+fn wait_for_socket(socket: &Path, child: &mut std::process::Child) -> bool {
     let deadline = Instant::now() + BIND_TIMEOUT;
     while Instant::now() < deadline {
         if socket.exists() {
@@ -135,29 +162,17 @@ fn wait_for_socket(socket: &Path, mut child: std::process::Child) -> bool {
 
 /// Where the guest records that a start with the bridge is in progress, relative to the guest root.
 ///
-/// The file is written before the session starts and removed once frames are actually reaching the
-/// screen ([`crate::android::backend::wayland::event_handler`]). Finding it at the next start means
-/// the last session that selected the bridge never drew anything — a vendor driver that aborts in a
-/// shader compile takes the whole session down, since with the bridge chosen it is the session's
-/// only Vulkan provider — so `localdesktop-gpu-env.sh` skips the bridge that time and the desktop
-/// comes back on llvmpipe instead of looping. The same guard, for the same reason, as the frame
-/// completion shim's.
+/// **Written by the guest, not by this app.** `localdesktop-gpu-env.sh` creates it at the moment it
+/// selects the bridge and consumes it when it finds one already there, exactly as the launcher does
+/// for the frame-completion shim. Writing it here instead — before the session starts, when the
+/// bridge is merely *available* — meant the guest found a marker meant for the session it was about
+/// to start and refused the bridge every single time (2026-12-30).
+///
+/// This app's only part is removing it once frames have reached the screen
+/// ([`crate::android::backend::wayland::event_handler`]): a vendor driver that aborts in a shader
+/// compile takes the whole session down, since with the bridge chosen it is the session's only
+/// Vulkan provider, and presented frames are the one signal such a session cannot produce.
 pub const STARTING_MARKER: &str = "etc/localdesktop/vkbridge-starting";
-
-/// Writes the marker named by [`STARTING_MARKER`]; call once the bridge is known to be serving and
-/// before the session starts.
-pub fn mark_starting(guest_root: &Path) {
-    let marker = guest_root.join(STARTING_MARKER);
-    if let Some(parent) = marker.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Err(error) = fs::write(&marker, b"") {
-        log::warn!(
-            "vulkan bridge: cannot write {}, so a session it wedges would retry it: {error}",
-            marker.display()
-        );
-    }
-}
 
 /// The marker's absolute path, for the frame loop to clear.
 pub fn starting_marker(guest_root: &str) -> PathBuf {
