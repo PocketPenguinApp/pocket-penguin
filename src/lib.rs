@@ -48,4 +48,5 @@ pub mod android {
         pub mod settings;
         pub mod webview;
     }
+    pub mod vkbridge;
 }

@@ -13,8 +13,16 @@
 # Managed by the Local Desktop app: it is rewritten on every app start, so local edits are lost.
 LOCALDESKTOP_GPU_PRELOAD=
 LOCALDESKTOP_TURNIP_ICD=/opt/turnip-kgsl/share/vulkan/icd.d/freedreno_icd.aarch64.json
+# The vendor-driver bridge's ICD (MaliBridge, docs/third-party/malibridge). Deliberately not in
+# /usr/local/share/vulkan/icd.d: the loader scans that directory by itself, which would make the
+# bridge an extra Vulkan device for every process in the guest the moment the part is installed,
+# including software-rendered sessions where VK_ICD_FILENAMES is unset. It must only ever be chosen
+# by name, which is what the branch below does.
+LOCALDESKTOP_BRIDGE_ICD=/usr/local/share/vkbridge/droidbridge_icd.json
+# The app binds this before the guest starts (src/android/vkbridge.rs); the guest only connects.
+LOCALDESKTOP_BRIDGE_SOCKET=/tmp/vkbridge.sock
 
-# STAGE 2 SEAM (nothing below reads this yet). On a GPU no Mesa release knows — this phone's Adreno
+# STAGE 2. On a GPU no Mesa release knows — this phone's Adreno
 # 850, SM8975, chip_id 44051431, gpu_id 6870, which Turnip 26.2.3 refuses with
 # VK_ERROR_INCOMPATIBLE_DRIVER and which exists upstream only as unmerged Qualcomm MR 45384 — the
 # only driver that works is the phone's own, reached through the bridge ICD at
@@ -114,6 +122,44 @@ if [ "${LOCALDESKTOP_GPU:-1}" != 0 ] && [ -c /dev/dri/renderD0 ] && [ -r "$LOCAL
         else
             # The driver answered, so a later start must not keep withholding the node.
             rm -f /etc/localdesktop/gpu-unusable 2>/dev/null
+        fi
+    fi
+fi
+
+# No open driver for this GPU, so try the phone's own through the bridge. Only ever chosen by name,
+# and only when all three of the seam's conditions hold:
+#
+#   - the app bound its socket before the guest started, so a "no device" answer below means the
+#     driver refused rather than that the probe was simply too early;
+#   - the ICD is installed, which it is only once the base part carrying it is in place;
+#   - the last session that selected the bridge actually drew. With the bridge chosen it is the
+#     session's only Vulkan provider, so a vendor shader compiler that aborts takes the desktop down
+#     mid-session, long after any probe here could see it. The app writes the marker before the
+#     session starts and removes it once frames reach the screen, so a marker still here means the
+#     previous bridge session never drew: skip it this time and come back on llvmpipe rather than
+#     looping on a driver that cannot finish a frame.
+#
+# The probe is the same discipline as Turnip's above — ask the driver and believe the answer —
+# with XDG_RUNTIME_DIR defaulted, because vulkaninfo fails before it ever reaches a driver without
+# one. The DRM preloads come along because KWin nested still allocates through the render node; the
+# bridge replaces the driver, not the buffer path (Stage 2 item 3 reuses ahb_allocator for that).
+if [ -z "${VK_ICD_FILENAMES:-}" ] && [ "${LOCALDESKTOP_GPU:-1}" != 0 ] \
+    && [ -r "$LOCALDESKTOP_BRIDGE_ICD" ] && [ -S "$LOCALDESKTOP_BRIDGE_SOCKET" ]; then
+    if [ -e /etc/localdesktop/vkbridge-starting ]; then
+        echo "localdesktop-gpu: the last start with the GPU bridge never drew a frame: running without it" >&2
+    else
+        export VK_ICD_FILENAMES="$LOCALDESKTOP_BRIDGE_ICD" MESA_LOADER_DRIVER_OVERRIDE=zink
+        LOCALDESKTOP_GPU_PRELOAD="$LOCALDESKTOP_GPU_PRELOAD$LOCALDESKTOP_DRM_PRELOAD"
+        if command -v vulkaninfo >/dev/null 2>&1; then
+            if LD_PRELOAD="$LOCALDESKTOP_GPU_PRELOAD" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}" \
+                timeout 20 vulkaninfo --summary 2>/dev/null | grep -q 'deviceName'; then
+                echo "localdesktop-gpu: no open driver for this GPU: using the phone's own through the bridge" >&2
+                rm -f /etc/localdesktop/gpu-unusable 2>/dev/null
+            else
+                echo "localdesktop-gpu: the GPU bridge reported no device; falling back to software rendering" >&2
+                LOCALDESKTOP_GPU_PRELOAD=
+                unset VK_ICD_FILENAMES MESA_LOADER_DRIVER_OVERRIDE
+            fi
         fi
     fi
 fi

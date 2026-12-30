@@ -9,9 +9,23 @@ submodule `external/MaliBridge`, pinned to:
 | Commit | `721b07554100d719b79a8929b1ee2237172e7998` (2026-12-26) |
 | Licence | GPL-3.0-or-later with section 7 additional terms (`external/MaliBridge/NOTICE`) |
 
-**Status: Stage 1. Both halves build; nothing enables them.** No session picks the bridge, no
-default changed, and the APK does not ship the server unless it is built with
-`VKBRIDGE_IN_APK=1`.
+**Status: Stage 2 written, never run against the GPU.** The app starts the server and the guest
+selects the bridge by name when its socket is there, both halves build, and the About screen carries
+the attribution — but no session has yet rendered a frame through it, and the ICD reaches a phone
+only by hand (`scripts/device/ld-vkbridge-test`) until a base part carries it. The APK still ships
+the server only when built with `VKBRIDGE_IN_APK=1`.
+
+| Stage 2 item | State |
+|---|---|
+| 1. Chosen at the `VK_ICD_FILENAMES` seam, socket-gated, software path kept reachable | written (`localdesktop-gpu-env.sh`) |
+| 2. A session that selected the bridge and never drew falls back next start | written (`vkbridge-starting`, cleared by presented frames) |
+| 3. Buffer sharing through `ahb_allocator` / upstream's `server_dmabuf_ahb.c` | **not started — the open question** |
+| 4. F-Droid `submodules: true` + build step, in the same change as the `VKBRIDGE_IN_APK` flip | not started (release gate) |
+| 5. GPL-3 §7(b) attribution in the About screen | done (`SettingsActivity.java`) |
+
+Item 3 is where this can still fail: swapping the driver is the easy half, and KWin nested still
+allocates through the DRM render node, so whether the bridge's Vulkan can work with what the app's
+allocator hands out is untested.
 
 ## Why
 

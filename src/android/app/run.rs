@@ -22,6 +22,7 @@ use crate::android::{
         ndk::{self, run_in_jvm},
         webview::show_webview_popup,
     },
+    vkbridge,
 };
 use crate::core::config;
 use crate::core::sleep::delay_from_setting;
@@ -125,6 +126,13 @@ fn start_session(android_app: AndroidApp) {
     // see `ahb_allocator` for why a memfd is not a substitute.
     ahb_allocator::reset();
     ahb_allocator::start(Path::new(&format!("{}/tmp", config::guest_root())));
+    // Also before the guest: the session's GPU environment is decided by the first script it runs,
+    // and `localdesktop-gpu-env.sh` chooses the bridge only when this socket is already there. A
+    // phone whose GPU has an open driver never reaches the bridge, and a build without the server
+    // bundled logs once and changes nothing.
+    if vkbridge::start(Path::new(&format!("{}/tmp", config::guest_root()))) {
+        vkbridge::mark_starting(Path::new(config::guest_root()));
+    }
     launch();
     // Start the standalone-client PipeWire/AAudio backend.
     pipewire_standalone_aaudio::spawn_after_ready(android_app);

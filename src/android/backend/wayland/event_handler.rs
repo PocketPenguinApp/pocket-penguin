@@ -702,6 +702,28 @@ fn clear_shim_marker_once() {
         ),
         Err(error) => log::warn!("frame completion: could not clear {}: {error}", marker.display()),
     }
+    clear_vkbridge_marker();
+}
+
+/// Clears the Vulkan bridge's own start marker, on the same signal and for the same reason.
+///
+/// With the bridge selected it is the session's only Vulkan provider, so a vendor shader compiler
+/// that aborts takes the whole session down rather than degrading — and "is there a device" is not
+/// the question a probe can answer for that, because the abort can come an hour in. Presented
+/// frames answer the question that matters: a session that drew is a session the bridge did not
+/// wedge. If the marker is still there at the next start, `localdesktop-gpu-env.sh` skips the
+/// bridge that time and the desktop returns on llvmpipe instead of looping on a driver that cannot
+/// finish a frame.
+fn clear_vkbridge_marker() {
+    let marker = crate::android::vkbridge::starting_marker(crate::core::config::guest_root());
+    match std::fs::remove_file(&marker) {
+        Ok(()) => log::info!("vulkan bridge: the session drew, cleared {}", marker.display()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => log::warn!(
+            "vulkan bridge: could not clear {}, so the next start will skip the bridge: {error}",
+            marker.display()
+        ),
+    }
 }
 
 /// Report the frame as presented once it has been swapped; nested compositors (KWin) pace

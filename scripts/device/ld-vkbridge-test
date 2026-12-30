@@ -1,0 +1,100 @@
+#!/bin/sh
+# Puts the Vulkan bridge's guest half on the phone and tells you whether the phone's own driver
+# answers through it. For Stage 2 testing, before the base part carrying the ICD exists: the files
+# go straight into the running guest, the way the frame-completion shim was tested.
+#
+#   scripts/device/ld-vkbridge-test            push the ICD, probe, and report
+#   scripts/device/ld-vkbridge-test --probe    probe only, change nothing
+#
+# What it checks, in the order the session itself would:
+#   1. the app's server bound /tmp/vkbridge.sock (src/android/vkbridge.rs, needs an APK built with
+#      VKBRIDGE_IN_APK=1 — a build without it logs "disabled; bundle libvkbridge_server.so");
+#   2. the ICD and its library are in place;
+#   3. no start marker is left from a bridge session that never drew;
+#   4. the loader accepts the ICD and the driver names a device (vulkaninfo through the bridge, with
+#      XDG_RUNTIME_DIR set — without it vulkaninfo fails before reaching any driver);
+#   5. upstream's own smoke binary agrees.
+#
+# A device named here is the phone's real GPU, which is the whole point: llvmpipe would report
+# "llvmpipe (LLVM …)" and Turnip is not in play on a GPU no Mesa release knows.
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/../.." && pwd)
+PKG=${LD_PKG:-io.github.pocketpenguinapp}
+ROOT=${LD_ROOT:-arch}
+PART=$REPO/guest/parts/base
+PROBE_ONLY=${1:-}
+
+say() { printf '%s\n' "$*"; }
+
+if [ "$PROBE_ONLY" != --probe ]; then
+    [ -r "$PART/usr/local/lib/vkbridge/libvulkan_droidbridge.so" ] || {
+        say "no ICD built yet: run guest/build-vkbridge.sh (Docker, no phone needed)"
+        exit 1
+    }
+    say "== pushing the guest half into files/$ROOT"
+    for rel in usr/local/lib/vkbridge/libvulkan_droidbridge.so \
+               usr/local/share/vkbridge/droidbridge_icd.json \
+               usr/local/bin/droiddeck-vkbridge-smoke; do
+        [ -r "$PART/$rel" ] || continue
+        dir=${rel%/*}
+        adb push -q "$PART/$rel" /data/local/tmp/ld-vkbridge-file
+        adb shell "chmod a+r /data/local/tmp/ld-vkbridge-file; run-as $PKG sh -c 'mkdir -p files/$ROOT/$dir && cp /data/local/tmp/ld-vkbridge-file files/$ROOT/$rel'"
+    done
+    adb shell rm -f /data/local/tmp/ld-vkbridge-file
+    # The smoke binary has to be executable; cp through run-as does not carry the mode.
+    "$HERE/ld-exec" 'chmod 755 /usr/local/bin/droiddeck-vkbridge-smoke 2>/dev/null || true' >/dev/null 2>&1 || true
+fi
+
+say "== state"
+"$HERE/ld-exec" '
+icd=/usr/local/share/vkbridge/droidbridge_icd.json
+lib=/usr/local/lib/vkbridge/libvulkan_droidbridge.so
+sock=/tmp/vkbridge.sock
+printf "  %-22s %s\n" "server socket" "$(test -S $sock && echo bound || echo MISSING - build the APK with VKBRIDGE_IN_APK=1)"
+printf "  %-22s %s\n" "ICD manifest" "$(test -r $icd && echo present || echo missing)"
+printf "  %-22s %s\n" "ICD library" "$(test -r $lib && echo present || echo missing)"
+printf "  %-22s %s\n" "start marker" "$(test -e /etc/localdesktop/vkbridge-starting && echo "SET - a bridge session never drew; the next start skips the bridge" || echo clear)"
+printf "  %-22s %s\n" "session picked" "${VK_ICD_FILENAMES:-(none: software rendering)}"
+' 2>&1 | grep -v 'proot warning'
+
+say "== does the phone's driver answer through the bridge?"
+"$HERE/ld-exec" '
+icd=/usr/local/share/vkbridge/droidbridge_icd.json
+if [ ! -r "$icd" ] || [ ! -S /tmp/vkbridge.sock ]; then
+    echo "  skipped: the ICD or the server socket is missing"
+    exit 0
+fi
+export VK_ICD_FILENAMES="$icd" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+preload=
+for shim in kgsl-drm-shim kgsl-syncobj; do
+    [ -r "/usr/local/lib/$shim.so" ] && preload="$preload /usr/local/lib/$shim.so"
+done
+if command -v vulkaninfo >/dev/null 2>&1; then
+    LD_PRELOAD="$preload" timeout 30 vulkaninfo --summary 2>&1 |
+        grep -E "deviceName|driverName|apiVersion|ERROR" | head -5 | sed "s/^/  /"
+else
+    echo "  vulkaninfo is not installed (pacman -Syu vulkan-tools)"
+fi
+if [ -x /usr/local/bin/droiddeck-vkbridge-smoke ]; then
+    echo "  -- upstream smoke test --"
+    LD_PRELOAD="$preload" timeout 60 /usr/local/bin/droiddeck-vkbridge-smoke 2>&1 | tail -6 | sed "s/^/  /"
+fi
+# The one fact item 3 turns on. Upstream emulates dma-buf with AHardwareBuffers for drivers that
+# lack it, and that register refuses any fd the bridge did not hand out
+# (VK_ERROR_INVALID_EXTERNAL_HANDLE) - which is every buffer our own ahb_allocator makes for KWin.
+# A driver with these two extensions needs no emulation (VKBRIDGE_DMABUF_VIA_AHB is automatic by
+# default), so our existing buffer path can stay as it is. Without them, item 3 is real work.
+# Do not set the force switch to find out: forcing it on a capable GPU left one phone with "Error
+# getting buffer" for every window and Steam never showing (server_dmabuf_ahb.c).
+if command -v vulkaninfo >/dev/null 2>&1; then
+    echo "  -- does the phone s driver import dma-bufs itself? --"
+    ext=$(LD_PRELOAD="$preload" timeout 30 vulkaninfo 2>/dev/null |
+        grep -cE "VK_KHR_external_memory_fd|VK_EXT_external_memory_dma_buf")
+    if [ "${ext:-0}" -gt 0 ]; then
+        echo "  yes ($ext mentions): our allocator s dma-bufs can go straight to the driver"
+    else
+        echo "  no: buffers would have to come from the bridge s own register (Stage 2 item 3)"
+    fi
+fi
+' 2>&1 | grep -v 'proot warning'
