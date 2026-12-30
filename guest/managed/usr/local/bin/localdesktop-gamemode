@@ -126,7 +126,41 @@ export GAMESCOPE_STEAM_SCREEN_FOLLOWS_WINDOW=1
 # A game at the native size follows rotation and folding as Steam's screen does; a game Steam gave its
 # own size keeps it (patch 0124).
 export GAMESCOPE_NATIVE_GAMES_FOLLOW_OUTPUT=1
-exec gamescope --backend wayland --expose-wayland -f -e \
+# Not `exec`: gamescope can fail well after the Vulkan check above passes, and an exec'd failure takes
+# Steam down with it — the user taps Steam and nothing happens at all. On this phone the vendor-driver
+# bridge gives gamescope a Vulkan device it enumerates happily, then fails on the *export*:
+# "vulkan: vkGetMemoryFdKHR failed (VkResult: -3)" and an assertion in vulkan_create_flat_texture,
+# aborting about two seconds in (2026-12-30). The export is emulated deliberately, because that is
+# what supplies the DRM-modifier extension KWin needs to draw at all, so this is a real conflict
+# between two clients and not a setting to flip. "A Vulkan device exists" is not the same claim as
+# "gamescope runs", and the only honest test of the second is running it.
+started=$(date +%s)
+gamescope --backend wayland --expose-wayland -f -e \
     --xwayland-count 2 \
     --default-touch-mode 4 \
     -- localdesktop-steam --gamemode "$@"
+status=$?
+ran=$(( $(date +%s) - started ))
+# A non-zero exit in the first seconds is gamescope failing to start; the Deck UI takes longer than
+# that to reach the screen, let alone be used. A clean exit, or a late one, is a session the user
+# ended — relaunching Steam then would fight them. This bounds a startup crash, which is why a short
+# time is sound here where a liveness timeout would not be: the failure is immediate and has an exit
+# status, so nothing is being guessed from silence.
+if [ "$status" -ne 0 ] && [ "$ran" -lt 20 ]; then
+    echo "== gamescope exited $status after ${ran}s: starting Steam's Big Picture without it"
+    rm -f "$FLAG"
+    # And stop our own progress bar. It exists only because Steam's progress window does not show
+    # inside gamescope; on this path Steam runs on the desktop, where it shows its own — so leaving
+    # ours up puts two bars on screen for one extraction, which is exactly what the user saw.
+    #
+    # It cannot stop itself here. The helper exits when the pid it was given dies, and that pid is
+    # this script's own — which `exec` below hands to Steam, so it never dies and the bar sits at 95%
+    # for ever, surviving even closing and reopening Steam. Kill it by name as well as by marker: the
+    # marker has been seen empty (the file is removed before `progress` writes it, and a run that
+    # never got that far leaves nothing), and a stuck notification is worse than a redundant kill.
+    [ -s "$STARTING" ] && kill "$(cat "$STARTING")" 2>/dev/null
+    pkill -f '/usr/local/bin/localdesktop-steam-progress' 2>/dev/null
+    rm -f "$STARTING"
+    exec /usr/local/bin/localdesktop-steam "$@"
+fi
+exit "$status"
