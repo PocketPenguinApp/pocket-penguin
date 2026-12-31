@@ -42,7 +42,7 @@
 struct stand_in {
   int fd;
   int peer;
-  ino_t inode;
+  ino64_t inode;
 };
 
 static struct stand_in stand_ins[16];
@@ -62,9 +62,19 @@ __attribute__((constructor)) static void init_udevmon(void) {
   pthread_atfork(lock_before_fork, unlock_after_fork, reset_after_fork);
 }
 
-static ino_t socket_inode(int fd) {
-  struct stat st;
-  return fstat(fd, &st) == 0 ? st.st_ino : 0;
+static ino64_t socket_inode(int fd) {
+  struct stat64 st;
+  return fstat64(fd, &st) == 0 ? st.st_ino : 0;
+}
+
+/* libudev owns the reader. It may close it through libc without calling our
+ * wrappers, so reclaim its peer when the reader disappears or is reused. */
+static int monitor_is_live(struct stand_in *monitor) {
+  if (monitor->fd < 0) return 0;
+  if (monitor->inode == socket_inode(monitor->fd)) return 1;
+  close(monitor->peer);
+  monitor->fd = -1;
+  return 0;
 }
 
 static int is_stand_in(int fd) {
@@ -73,13 +83,7 @@ static int is_stand_in(int fd) {
   pthread_mutex_lock(&lock);
   for (size_t i = 0; i < sizeof(stand_ins) / sizeof(stand_ins[0]); i++) {
     if (stand_ins[i].fd != fd) continue;
-    if (stand_ins[i].inode == socket_inode(fd)) {
-      found = 1;
-    } else {
-      /* The program closed the stand-in and the descriptor number was reused. */
-      close(stand_ins[i].peer);
-      stand_ins[i].fd = -1;
-    }
+    found = monitor_is_live(&stand_ins[i]);
     break;
   }
   pthread_mutex_unlock(&lock);
@@ -120,12 +124,19 @@ static int make_stand_in(int type) {
   }
   fcntl(sv[1], F_SETFD, FD_CLOEXEC);
   fcntl(sv[1], F_SETFL, fcntl(sv[1], F_GETFL) | O_NONBLOCK);
+  ino64_t inode = socket_inode(sv[0]);
+  if (inode == 0) {
+    close(sv[0]);
+    close(sv[1]);
+    errno = saved;
+    return -1;
+  }
   pthread_mutex_lock(&lock);
   for (size_t i = 0; i < sizeof(stand_ins) / sizeof(stand_ins[0]); i++) {
-    if (stand_ins[i].fd == -1) {
+    if (!monitor_is_live(&stand_ins[i])) {
       stand_ins[i].fd = sv[0];
       stand_ins[i].peer = sv[1];
-      stand_ins[i].inode = socket_inode(sv[0]);
+      stand_ins[i].inode = inode;
       pthread_mutex_unlock(&lock);
       pthread_once(&watcher_once, start_watcher);
       return sv[0];

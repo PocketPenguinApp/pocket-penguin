@@ -6,6 +6,7 @@
 # Into guest/parts/steam (see build-linux-parts.sh):
 #   usr/local/lib/libfakeinput.so                         aarch64, preloaded into the Steam client
 #   usr/local/lib/localdesktop-fex/x86_64/libfakeinput.so for x86 games under FEX
+#   usr/local/lib/localdesktop-fex/i386/libfakeinput.so   for 32-bit games under FEX
 # The sources go in on stdin (as a tar stream) and the libraries come back as a tar stream: no bind mount, which
 # SELinux (Fedora) would refuse without relabelling the checkout.
 set -eu
@@ -18,16 +19,21 @@ tar -C src -c fakeinput_steam.cpp udevmon.c | docker run --rm -i --platform linu
     } > /etc/apt/sources.list
     apt-get -o Acquire::Check-Valid-Until=false update -qq >&2
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-        gcc g++ gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu >&2
+        gcc g++ gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+        gcc-i686-linux-gnu g++-i686-linux-gnu binutils-i686-linux-gnu >&2
     cflags="-fPIC -O2 -Wall -pthread"
     aarch64-linux-gnu-gcc $cflags -c -o /tmp/udevmon-aarch64.o /tmp/src/udevmon.c >&2
     gcc $cflags -c -o /tmp/udevmon-x86_64.o /tmp/src/udevmon.c >&2
+    i686-linux-gnu-gcc $cflags -c -o /tmp/udevmon-i386.o /tmp/src/udevmon.c >&2
     flags="-shared -fPIC -O2 -Wall -Wno-attributes -Wno-nonnull-compare -pthread -std=c++17"
     flags="$flags -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL"
-    mkdir -p /out/lib/localdesktop-fex/x86_64
+    mkdir -p /out/lib/localdesktop-fex/x86_64 /out/lib/localdesktop-fex/i386
     aarch64-linux-gnu-g++ $flags -o /out/lib/libfakeinput.so /tmp/src/fakeinput_steam.cpp /tmp/udevmon-aarch64.o -ldl >&2
     aarch64-linux-gnu-strip --strip-unneeded /out/lib/libfakeinput.so
     g++ $flags -o /out/lib/localdesktop-fex/x86_64/libfakeinput.so /tmp/src/fakeinput_steam.cpp \
         /tmp/udevmon-x86_64.o -ldl >&2
     strip --strip-unneeded /out/lib/localdesktop-fex/x86_64/libfakeinput.so
+    i686-linux-gnu-g++ $flags -o /out/lib/localdesktop-fex/i386/libfakeinput.so /tmp/src/fakeinput_steam.cpp \
+        /tmp/udevmon-i386.o -ldl >&2
+    i686-linux-gnu-strip --strip-unneeded /out/lib/localdesktop-fex/i386/libfakeinput.so
     tar -C /out -c lib' | { mkdir -p ../../../parts/steam/usr/local && tar -x --no-same-owner -C ../../../parts/steam/usr/local; }
